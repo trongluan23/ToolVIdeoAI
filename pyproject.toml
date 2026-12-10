@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-video-studio"
+version = "0.1.0"
+description = "Native Windows video studio with translation and timeline narration"
+requires-python = ">=3.11"
+dependencies = ["yt-dlp==2026.11.23"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+desktop = ["PySide6>=6.8,<7", "keyring>=25,<26", "pysubs2>=1.8,<2", "Pillow>=11,<14"]
+speech = ["faster-whisper>=1.2,<2", "numpy>=2,<3"]
+ocr = ["rapidocr==3.10.0", "onnxruntime>=1.20,<2", "pypinyin>=0.55,<1"]
+translation = ["openai>=2,<4", "google-genai>=1,<4", "keyring>=25,<26"]
+narration = ["keyring>=25,<26"]
+render = ["pysubs2>=1.8,<2", "Pillow>=11,<14"]
+separation = ["demucs>=4.1,<5"]
+
+[project.scripts]
+video-studio = "app.cli:main"
+video-studio-gui = "app.desktop:main"
+
+[tool.setuptools.packages.find]
+include = ["app*", "core*", "providers*", "workers*", "storage*", "utils*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
