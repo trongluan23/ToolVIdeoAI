@@ -180,9 +180,11 @@ def build_workbench(w):
     layout_menu.addSeparator(); layout_menu.addAction("Cài đặt…", lambda: w.tabs.setCurrentIndex(4))
     w.layout_menu_button.setMenu(layout_menu)
 
+    w.seo_button = button("SEO YouTube…", w.open_youtube_seo); w.seo_button.setEnabled(False)
+    w.seo_button.setToolTip("Tạo tiêu đề, mô tả, mốc thời gian, hashtag & tags chuẩn SEO YouTube (bằng AI hoặc copy prompt miễn phí)")
     w.export_button = button("Xuất video…", w.export_selected, primary=True); w.export_button.setEnabled(False)
     w.export_button.setToolTip("Xuất Bản sửa thành MP4 H.264/AAC. Cần có Bản sửa hợp lệ.")
-    for item in (w.add_video_button, w.url_button, w.layout_menu_button, w.export_button): toolbar.addWidget(item)
+    for item in (w.add_video_button, w.url_button, w.layout_menu_button, w.seo_button, w.export_button): toolbar.addWidget(item)
     outer.addWidget(top_bar)
 
     # Inline URL / Source Bar

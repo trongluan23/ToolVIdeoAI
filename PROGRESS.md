@@ -652,3 +652,16 @@ Người dùng yêu cầu triển khai đồng thời Sprint 2 và giao diện, 
 - Kiểm thử toàn bộ trước khi push:
   - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
   - `pytest -q -p no:cacheprovider`: **307 passed in 126.07s** (0 lỗi, 0 bỏ qua).
+
+## Tính năng Tạo SEO YouTube (AI trực tiếp + Prompt miễn phí) — 2026-12-10
+
+- Xây dựng hệ thống hỗ trợ chuẩn bị nội dung đăng YouTube (không tự động đăng tải, giữ kiểm soát thủ công trong YouTube Studio):
+  - `storage/seo_settings.py`: lưu mẫu mặc định kênh tại `.studio/seo-settings.json` (thể loại kênh, định dạng video, tên kênh, phong cách, chân mô tả cố định) và thêm danh mục `seo` trong `storage/output_paths.py`.
+  - `core/youtube_seo.py` (độc lập Qt): đọc ngữ cảnh video từ `translation.json` / `translation.partial.json` / `transcript` và metadata, tự phân biệt Video dài vs YouTube Shorts, trích mẫu lời thoại có mốc thời gian, dựng `build_free_prompt`, kiểm tra chặt JSON đầu ra (`SEO_SCHEMA`, giới hạn 500 ký tự Tags YouTube, lọc Chapters theo thời lượng, tự thêm `#shorts` cho Shorts) và xuất nguyên tử `youtube-seo.json` + `output/seo/<tên>.youtube-seo.txt`.
+  - `providers/youtube_seo.py` & `workers/seo.py`: adapter OpenAI/Gemini structured JSON output thật (dùng chung key Windows Credential Manager, lọc lỗi qua `providers/errors.py`) chạy trong subprocess cô lập.
+  - `app/seo_dialog.py`, `app/workbench.py`, `app/desktop.py`, `app/cli.py`: thêm nút **SEO YouTube…** trên thanh công cụ, cửa sổ 4 tab (*Tiêu đề*, *Mô tả & Mốc thời gian*, *Hashtag & Tags*, *Thumbnail & Bình luận*) có xác nhận chi phí trước khi gọi AI, nút **Sao chép Prompt miễn phí**, đếm ký tự trực tiếp, lưu chỉnh sửa thủ công và lệnh CLI `main.py seo JOB_ID [--prompt-only | --cloud-consent]`.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0, 0 import thừa ở các module mới.
+  - `pytest -q -p no:cacheprovider tests/test_youtube_seo.py`: **6 passed in 2.24s** (adapter OpenAI/Gemini mock, validation Long/Shorts, CLI consent guard, hộp thoại `YouTubeSeoDialog`).
+  - `pytest -q -p no:cacheprovider tests/test_youtube_seo.py tests/test_cli.py tests/test_gui.py tests/test_timeline_ui.py` (ngoài sandbox Windows): **61 passed in 12.44s**.
+  - Chưa gọi live API dịch/SEO phát sinh phí trong lượt kiểm thử này.

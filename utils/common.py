@@ -30,13 +30,13 @@ class CancellationToken:
             raise Cancelled()
 
 
-def atomic_json(path, value):
+def atomic_text(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         for attempt in range(6):
@@ -44,11 +44,15 @@ def atomic_json(path, value):
                 os.replace(temporary, path)
                 break
             except PermissionError as exc:
-                if os.name != "nt" or getattr(exc,"winerror",None) not in (5,32,33) or attempt == 5:
+                if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
                     raise
-                time.sleep(.02*(attempt+1))
+                time.sleep(.02 * (attempt + 1))
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def atomic_json(path, value):
+    atomic_text(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def sha256(path, token=None):

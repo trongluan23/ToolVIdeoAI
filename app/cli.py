@@ -64,6 +64,12 @@ def parser():
     c.add_argument("--no-ducking", action="store_true", help="Không giảm nhạc khi có lời đọc")
     c.add_argument("--separation-device", choices=("cpu", "cuda", "auto"), default=None)
     c.add_argument("--allow-separation-model-download", action="store_true", help="Cho phép tải model Demucs cho lần chạy này")
+    c = commands.add_parser("seo", help="Tạo tiêu đề, mô tả, mốc thời gian, hashtag & tags SEO YouTube cho task")
+    c.add_argument("job_id")
+    c.add_argument("--prompt-only", action="store_true", help="Chỉ in prompt SEO miễn phí để dán vào ChatGPT/Gemini web, không gọi API")
+    c.add_argument("--cloud-consent", action="store_true", help="Đồng ý gửi lời thoại lên AI cloud để tạo SEO YouTube")
+    c.add_argument("--category", choices=("animation", "review", "knowledge", "entertainment", "general"), default=None)
+    c.add_argument("--video-format", choices=("auto", "long", "shorts"), default=None)
     return p
 
 
@@ -95,7 +101,7 @@ def main(argv=None):
     try:
         if args.command == "doctor":
             print(json.dumps(doctor(), ensure_ascii=False, indent=2)); return 0
-        if args.command != "jobs" and not args.confirm_rights:
+        if args.command not in ("jobs", "seo") and not args.confirm_rights:
             raise StudioError("rights_required", "Cần --confirm-rights để xác nhận quyền tải/chuyển thể nội dung.")
         workspace = Workspace(args.workspace)
         with workspace.lock():
@@ -103,6 +109,21 @@ def main(argv=None):
             repo.recover(include_queued=not args.keep_queue)
             if args.command == "jobs":
                 print(json.dumps(repo.list(), ensure_ascii=False, indent=2)); return 0
+            if args.command == "seo":
+                from core.youtube_seo import build_free_prompt, collect_video_context
+                from storage.seo_settings import load_seo_settings
+                opts = load_seo_settings(workspace)
+                if args.category: opts["category"] = args.category
+                if args.video_format: opts["video_format"] = args.video_format
+                if args.prompt_only:
+                    print(build_free_prompt(collect_video_context(repo, workspace, args.job_id), opts))
+                    return 0
+                if not args.cloud_consent:
+                    raise StudioError("cloud_consent", "Tạo SEO bằng AI cần --cloud-consent (hoặc dùng --prompt-only miễn phí).")
+                from workers.seo import run_seo
+                res = run_seo(workspace.root, args.job_id, opts)
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
             if args.command == "narrate":
                 if not args.cloud_consent:
                     raise StudioError("tts_consent", "Cần --cloud-consent để gửi bản dịch và chấp thuận credits AI33.")

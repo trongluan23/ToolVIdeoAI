@@ -272,7 +272,7 @@ class StudioWindow(QMainWindow):
         self.review_job, self.review_rows, self.review_stamp, self.preview_audio_mode, self.preview_duration = None, [], None, False, 0
         self.preview_variant.blockSignals(True); self.preview_variant.setCurrentIndex(0)
         self.preview_variant.model().item(1).setEnabled(False); self.preview_variant.blockSignals(False)
-        self.export_button.setEnabled(False); self.timeline.canvas.set_data("", [], {})
+        self.export_button.setEnabled(False); self.seo_button.setEnabled(False); self.timeline.canvas.set_data("", [], {})
         self.video_seek.setRange(0, 0); self.timeline.set_duration(0); self.timeline.set_position(0)
         self.editor.setRowCount(0)
         if hasattr(self, "editor_search"): self.editor_search.clear()
@@ -433,6 +433,7 @@ class StudioWindow(QMainWindow):
         path = Path(src_art["path"]) if src_art else Path(job["local_source"] or "")
         preview = self.valid_revised_preview(job_id)
         self.export_button.setEnabled(bool(preview) and not busy)
+        self.seo_button.setEnabled(bool(job_id) and not busy)
         self.preview_variant.model().item(1).setEnabled(bool(preview))
         fp = (job_id, preview["content_hash"] if preview else None)
         if fp != getattr(self, "preview_fingerprint", None):
@@ -1327,6 +1328,18 @@ class StudioWindow(QMainWindow):
         if path:
             self.cookie_file.setText(path)
             self.cookie_source.setCurrentIndex(self.cookie_source.findData("file"))
+
+    def open_youtube_seo(self):
+        job_id = self.selected_job()
+        if not job_id or self._busy(job_id):
+            return
+        try:
+            self.save_pending_review()
+            from app.seo_dialog import YouTubeSeoDialog
+            dialog = YouTubeSeoDialog(self.repo, self.workspace, job_id, parent=self)
+            dialog.exec()
+        except Exception as exc:
+            self.error(exc)
 
     def open_browser_login(self):
         try:

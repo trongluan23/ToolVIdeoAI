@@ -84,7 +84,17 @@ output/
   audio/         Giọng đọc WAV, âm thanh đã trộn, báo cáo âm thanh
   videos/        Video MP4 xuất cuối cùng
   previews/      Video Bản sửa để xem trước
+  seo/           Bộ nội dung SEO YouTube (.youtube-seo.txt)
 ```
+
+### Tạo SEO YouTube (Tiêu đề, Mô tả, Mốc thời gian, Hashtag & Tags)
+
+Chọn task video → bấm **SEO YouTube…** trên thanh công cụ phía trên. Ứng dụng tự đọc lời thoại đã dịch (hoặc lời gốc), tự nhận diện định dạng **Video dài (16:9)** hoặc **YouTube Shorts** và hỗ trợ 2 chế độ:
+
+- **Tạo SEO bằng AI…**: gọi 1 yêu cầu có cấu trúc qua Gemini/OpenAI đã lưu trong **Cài đặt → Dịch thuật** (hỏi xác nhận chi phí trước khi gửi), sinh 4 gợi ý Tiêu đề, 2 dòng mở đầu + Mô tả hoàn chỉnh, Mốc thời gian (Chapters `00:00`… cho video dài), 3–5 Hashtag, danh sách Tags dưới 500 ký tự, gợi ý chữ Thumbnail và Bình luận ghim. Kết quả lưu tại `output/seo/` và tải lại ngay cho lần mở sau.
+- **Sao chép Prompt miễn phí**: gom tiêu đề, lời thoại rút gọn và cấu trúc SEO chuẩn vào clipboard (0 đồng API) để dán vào ChatGPT hoặc Gemini web.
+- Có **Lưu mẫu kênh** (thể loại, tên kênh, phong cách, chân mô tả cố định) lưu tại `.studio/seo-settings.json` và nút sao chép nhanh từng mục vào YouTube Studio. Không tự động đăng lên YouTube.
+- CLI: `.\.venv\Scripts\python.exe main.py seo JOB_ID --prompt-only` (miễn phí) hoặc `--cloud-consent` (gọi AI).
 
 Lưu/chỉnh lời thoại, tiếp tục dịch, tạo giọng và trộn lại đều sử dụng cách chia này. Checkpoint/cache nội bộ vẫn nằm trong `.studio/jobs`; dữ liệu cũ giữ nguyên đường dẫn để các task cũ tiếp tục hoạt động. Không tự di chuyển hoặc xóa file cũ. Video tải/nhập gốc và metadata giữ vị trí như trước.
 
