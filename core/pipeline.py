@@ -5,7 +5,7 @@ from pathlib import Path
 
 from core.downloader import download
 from core.media import check_media, check_space, probe, verify_quality
-from utils.common import Cancelled, StudioError, atomic_json, sha256
+from utils.common import Cancelled, StudioError, atomic_json, sha256, remember_hash
 from utils.config import Limits
 from utils.dependencies import require_media_tools
 
@@ -20,7 +20,7 @@ def copy_atomic(source, destination, token, limits, on_progress):
     if size > limits.max_bytes:
         raise StudioError("size_limit", "File vượt giới hạn kích thước.")
     check_space(destination.parent, limits, size)
-    done = 0
+    done, digest = 0, hashlib.sha256()
     try:
         with source.open("rb") as src, temporary.open("wb") as dst:
             while block := src.read(1024 * 1024):
@@ -28,8 +28,10 @@ def copy_atomic(source, destination, token, limits, on_progress):
                 done += len(block)
                 if done > limits.max_bytes:
                     raise StudioError("size_limit", "File thay đổi và vượt giới hạn kích thước.")
-                check_space(destination.parent, limits)
+                if done % (64 * 1024 * 1024) < len(block):
+                    check_space(destination.parent, limits)
                 dst.write(block)
+                digest.update(block)
                 on_progress({"stage": "copy", "downloaded_bytes": done, "total_bytes": size})
             dst.flush()
             os.fsync(dst.fileno())
@@ -37,6 +39,8 @@ def copy_atomic(source, destination, token, limits, on_progress):
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
+    # Hash computed while copying; callers can reuse it instead of re-reading the file.
+    return remember_hash(destination, digest.hexdigest())
 
 
 def run_job(repo, workspaces, job_id, token, on_progress=lambda event: None, *, _automatic_step=False):
@@ -105,8 +109,7 @@ def run_job(repo, workspaces, job_id, token, on_progress=lambda event: None, *, 
                 if not suffix.isascii() or not suffix[1:].isalnum() or len(suffix) > 12:
                     suffix = ".media"
                 source = workspace / ("source" + suffix)
-                copy_atomic(original, source, token, limits, on_progress)
-                if sha256(source, token) != input_digest:
+                if copy_atomic(original, source, token, limits, on_progress) != input_digest:
                     raise StudioError("source_changed", "File nguồn thay đổi trong khi nhập; hãy thử lại.")
                 source_info = {"origin": "local", "original_name": original.name}
             else:
@@ -125,9 +128,10 @@ def run_job(repo, workspaces, job_id, token, on_progress=lambda event: None, *, 
             content_digest = sha256(source, token)
             atomic_json(workspace / "source-metadata.json", source_info)
             repo.save_artifact(job_id, "source", source, input_digest, digest, content_digest)
+        else:
+            data = probe(source, token)
+            check_media(data, source, limits)
         repo.update(job_id, stage="verify", progress=None)
-        data = probe(source, token)
-        check_media(data, source, limits)
         if not original:
             verify_quality(source_info, data)
         if config.get("mode", "download") in ("transcribe", "translate"):
@@ -140,8 +144,7 @@ def run_job(repo, workspaces, job_id, token, on_progress=lambda event: None, *, 
                   "ffprobe": data, "sha256": sha256(source, token),
                   "output_path": str(output), "video_reencoded": False}
         repo.update(job_id, stage="export", progress=None)
-        copy_atomic(source, output, token, limits, on_progress)
-        if sha256(output, token) != report["sha256"]:
+        if copy_atomic(source, output, token, limits, on_progress) != report["sha256"]:
             raise StudioError("integrity_failed", "Hash file xuất không khớp media nguồn.")
         # Probe exported file too; no completion is reported on corrupt/partial output.
         exported = probe(output, token)

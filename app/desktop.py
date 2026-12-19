@@ -88,7 +88,8 @@ class StudioWindow(QMainWindow):
         build_workbench(self)
         self.tabs.currentChanged.connect(lambda i: self.close_job_settings() if i != 4 and getattr(self, "settings_job_id", None) else None)
         self.statusBar().showMessage("Sẵn sàng · Thêm video hoặc chọn từ thư viện")
-        self.timer = QTimer(self); self.timer.setInterval(1000); self.timer.timeout.connect(self.refresh_jobs); self.timer.start()
+        self.timer = QTimer(self); self.timer.setInterval(1000); self.timer.timeout.connect(self._poll_jobs); self.timer.start()
+        QTimer.singleShot(2500, self.startup_cleanup)
         self.load_settings()
         if (self.workspace.root / "narration-settings.json").exists():
             try:
@@ -104,6 +105,7 @@ class StudioWindow(QMainWindow):
             except (StudioError, ValueError, OSError):
                 self.statusBar().showMessage("Kiểm tra lại cấu hình giọng đọc AI33.")
         self.set_translation_service_fields(read_service(self.workspace))
+        self.load_channel_tag_ui_defaults()
         self.update_translation_controls()
         self.refresh_jobs()
 
@@ -137,7 +139,7 @@ class StudioWindow(QMainWindow):
 
     def build_preview(self):
         from app.workbench import ElidedLabel, VideoPoster
-        page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(10, 8, 10, 8); layout.setSpacing(8)
+        page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(8, 6, 8, 6); layout.setSpacing(6)
         self.preview_caption = ElidedLabel("Video xem trước"); self.preview_caption.setObjectName("viewerTitle")
         self.preview_variant = QComboBox(); self.preview_variant.setObjectName("variantSelect")
         self.preview_variant.addItem("Bản gốc", "original"); self.preview_variant.addItem("Bản sửa", "revised")
@@ -146,7 +148,7 @@ class StudioWindow(QMainWindow):
         layout.addLayout(hdr)
 
         self.video = QVideoWidget(); self.video.setMinimumHeight(160)
-        self.preview_placeholder = QLabel("Thêm video để bắt đầu\nChọn file trên máy hoặc bấm “Nhập URL” ở thanh trên")
+        self.preview_placeholder = QLabel("Thêm video để bắt đầu\nChọn file trên máy hoặc bấm “URL” ở thanh trên")
         self.preview_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter); self.preview_placeholder.setObjectName("videoPlaceholder")
         self.video_poster = VideoPoster()
         self.video_poster.regionChanged.connect(self.region_subtitle_selected); self.video_poster.selectionCancelled.connect(self.cancel_region_selection)
@@ -162,17 +164,26 @@ class StudioWindow(QMainWindow):
         self.player.playbackStateChanged.connect(self.playback_state_changed)
         self.player.durationChanged.connect(self.preview_duration_changed); self.player.positionChanged.connect(self.video_position_changed)
 
-        self.play_button = button("Phát", self.toggle_playback); self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.play_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
-        stop_btn = button("", self.player.stop); stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        stop_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
-        stop_btn.setToolTip("Dừng phát"); stop_btn.setAccessibleName("Dừng phát")
         self.video_seek = QSlider(Qt.Orientation.Horizontal); self.video_seek.setCursor(Qt.CursorShape.PointingHandCursor); self.video_seek.setRange(0, 0)
         self.video_seek.sliderMoved.connect(self.player.setPosition)
         self.video_seek.sliderReleased.connect(lambda: self.seek_video(self.video_seek.value()))
-        self.video_time = QLabel("00:00 / 00:00"); self.video_time.setObjectName("timecode")
-        row = QHBoxLayout(); row.setSpacing(8)
-        row.addWidget(self.play_button); row.addWidget(stop_btn); row.addWidget(self.video_seek, 1); row.addWidget(self.video_time)
+        layout.addWidget(self.video_seek)
+
+        skip_back = button("-5s", lambda: self.seek_video(max(0, self.player.position() - 5000)))
+        skip_back.setObjectName("transportBtn"); skip_back.setCursor(Qt.CursorShape.PointingHandCursor); skip_back.setToolTip("Lùi 5 giây")
+        self.play_button = button("Phát", self.toggle_playback); self.play_button.setObjectName("transportPlay"); self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        stop_btn = button("", self.player.stop); stop_btn.setObjectName("transportBtn"); stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        stop_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
+        stop_btn.setToolTip("Dừng phát"); stop_btn.setAccessibleName("Dừng phát")
+        skip_fwd = button("+5s", lambda: self.seek_video(min(self.preview_duration or self.player.duration(), self.player.position() + 5000)))
+        skip_fwd.setObjectName("transportBtn"); skip_fwd.setCursor(Qt.CursorShape.PointingHandCursor); skip_fwd.setToolTip("Tiến 5 giây")
+        self.video_time = QLabel("00:00 / 00:00"); self.video_time.setObjectName("timecode"); self.video_time.setMinimumWidth(92)
+        right_pad = QLabel(""); right_pad.setMinimumWidth(92)
+        row = QHBoxLayout(); row.setSpacing(6); row.setContentsMargins(2, 0, 2, 0)
+        row.addWidget(self.video_time); row.addStretch(1)
+        for ctl in (skip_back, self.play_button, stop_btn, skip_fwd): row.addWidget(ctl)
+        row.addStretch(1); row.addWidget(right_pad)
         layout.addLayout(row); self.tabs.addTab(page, "Xem video")
 
     def toggle_playback(self):
@@ -233,7 +244,7 @@ class StudioWindow(QMainWindow):
         if not self.workbench_ready: return
         rows = self.review_rows if self.workspace_job and self.review_job == self.workspace_job else []
         voices, external_voice = {}, None
-        if self.workspace_job and self.valid_revised_preview(self.workspace_job):
+        if self.workspace_job and self.playable_revised_media(self.workspace_job):
             path = self.workspace.owned(self.workspace_job) / "narration-timeline.json"
             try:
                 stamp = (str(path), path.stat().st_mtime_ns)
@@ -293,7 +304,7 @@ class StudioWindow(QMainWindow):
             self.automatic_continue.hide(); self.automatic_subtitles.hide()
             self.automatic_hint.setText("Bước 1: Tải / nhập video. Bước 2: Xử lý tự động. Xuất video thủ công.")
         self.task_tools.setVisible(not draft); self.task_tools_scroll.setVisible(not draft)
-        self.region_subtitle_apply.setVisible(not draft and self.region_subtitle_tools.header.isChecked())
+        self.region_subtitle_apply.setVisible(not draft)
         self.project_scroll.setVisible(draft)
         for w in (self.mode_card, self.output_card, self.project_advanced, self.rights, self.start_button): w.setVisible(draft)
         self.cloud.setVisible(draft and self.mode.currentData() == "translate")
@@ -333,7 +344,7 @@ class StudioWindow(QMainWindow):
         process.finished.connect(finished); process.errorOccurred.connect(failed)
         process.readyReadStandardError.connect(lambda: process.readAllStandardError())
         process.start("ffmpeg", ["-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-ss", str(position / 1000), "-i", str(path),
-                                 "-frames:v", "1", "-vf", "scale=960:540:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "png", "pipe:1"])
+                                 "-frames:v", "1", "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "png", "pipe:1"])
         QTimer.singleShot(10000, lambda: process.kill() if self.poster_process == process and process.state() != QProcess.ProcessState.NotRunning else None)
 
     def play_video(self):
@@ -343,8 +354,12 @@ class StudioWindow(QMainWindow):
 
     def video_position_changed(self, position):
         from app.workbench import time_text
-        if not self.video_seek.isSliderDown(): self.video_seek.setValue(position)
-        self.video_time.setText(time_text(position) + " / " + time_text(self.preview_duration))
+        if not self.video_seek.isSliderDown() and (position == 0 or abs(position - self.video_seek.value()) >= 200):
+            self.video_seek.setValue(position)
+        sec_key = (position // 1000, self.preview_duration // 1000)
+        if sec_key != getattr(self, "_video_time_key", None):
+            self._video_time_key = sec_key
+            self.video_time.setText(time_text(position) + " / " + time_text(self.preview_duration))
 
     def seek_segment(self, row, column):
         if row < len(self.review_rows):
@@ -392,6 +407,11 @@ class StudioWindow(QMainWindow):
             self.region_band_top.setValue(plan.get("band_top", 6)); self.region_band_bottom.setValue(plan.get("band_bottom", 10))
             self.update_subtitle_effect_controls()
             self.region_subtitle_status.setText("Chỉnh độ cao hai dải đen; phụ đề sẽ nằm trong dải dưới." if plan.get("mask_mode") == "bands" else "Đã lưu vùng phụ đề. Có thể kéo chọn lại." if plan.get("region") else "Chọn vùng cần che và đặt phụ đề trên hình video.")
+            tag_cfg = cfg.get("channel_tag")
+            if isinstance(tag_cfg, dict) and (tag_cfg.get("text") or tag_cfg.get("region")):
+                self.set_channel_tag_ui(tag_cfg, job_id=job_id)
+            else:
+                self.load_channel_tag_ui_defaults(job_id=job_id)
         self.workspace_job = job_id; self.set_draft_controls(False)
         name = self.repo.task_names().get(job_id) or Path(job["local_source"] or job["source_url"]).name
         if self.task_context.text() != name: self.task_context.setText(name)
@@ -408,13 +428,18 @@ class StudioWindow(QMainWindow):
         has_src, has_tr, has_text = bool(src_art), bool(tr_art), (self.workspace.owned(job_id) / "transcript.json").is_file()
         self.import_voice_button.setEnabled(not busy and has_src)
         self.region_subtitle_tools.setEnabled(not busy and has_src)
+        self.channel_tag_tools.setEnabled(not busy and has_src)
         self.region_select_button.setEnabled(has_tr); self.region_subtitle_remove.setEnabled(has_tr)
         self.region_subtitle_apply.setEnabled(self.region_subtitle_tools.isEnabled() and has_tr and
                                               (self.region_subtitle_mask.currentData() == "bands" or bool(getattr(self, "subtitle_selected_region", None))))
+        self.tag_select_button.setEnabled(not busy and has_src)
+        self.tag_remove_button.setVisible(bool(cfg.get("channel_tag", {}).get("enabled")))
+        self.tag_cancel_button.setVisible(getattr(self.video_poster, "selecting", False) and getattr(self, "selection_target", "subtitle") == "tag")
+        self.update_channel_tag_controls()
         done_or_stopped = ("completed", "awaiting_review", *STOPPED_STATES)
         self.work_transcribe.setEnabled(not busy and job["status"] in done_or_stopped and has_src)
-        self.work_transcribe.setText("1. Nhận diện lời thoại" if job["mode"] == "download" else "Nhận diện lại lời gốc…")
-        self.work_translate.setEnabled(not busy and job["mode"] == "transcribe" and has_text and job["status"] in ("completed", "awaiting_review"))
+        self.work_transcribe.setText("Nhận diện lời thoại" if job["mode"] == "download" else "Nhận diện lại lời gốc…")
+        self.work_translate.setEnabled(not busy and job["mode"] == "transcribe" and has_text and job["status"] in done_or_stopped)
         self.work_narrate.setEnabled(not busy and job["mode"] == "translate" and job["status"] in ("completed", "awaiting_review") and has_tr)
         self.work_transcribe.setVisible(self.work_transcribe.isEnabled() and job["mode"] == "download")
         self.recognize_again_button.setEnabled(self.work_transcribe.isEnabled()); self.recognize_again_button.setVisible(job["mode"] != "download")
@@ -424,7 +449,7 @@ class StudioWindow(QMainWindow):
         self.work_continue.setVisible(not busy and job["mode"] != "translate" and job["status"] in (*STOPPED_STATES, "queued"))
         self.work_stop.setVisible(busy); self.work_stop.setEnabled(busy)
 
-        auto = cfg.get("automatic", {}); auto_pending = bool(auto.get("enabled") and auto.get("phase") != "done")
+        auto = cfg.get("automatic", {}); auto_pending = bool(job["mode"] == "translate" and auto.get("enabled") and auto.get("phase") != "done")
         self.automatic_continue.setVisible(auto_pending and not busy); self.automatic_continue.setEnabled(not busy)
         self.automatic_start.setEnabled(not busy and has_src); self.automatic_start.setVisible(not auto_pending)
         self.automatic_subtitles.setVisible(not busy)
@@ -432,25 +457,28 @@ class StudioWindow(QMainWindow):
 
         path = Path(src_art["path"]) if src_art else Path(job["local_source"] or "")
         preview = self.valid_revised_preview(job_id)
+        revised = preview or self.valid_exported_render(job_id)
         self.export_button.setEnabled(bool(preview) and not busy)
         self.seo_button.setEnabled(bool(job_id) and not busy)
-        self.preview_variant.model().item(1).setEnabled(bool(preview))
-        fp = (job_id, preview["content_hash"] if preview else None)
+        self.preview_variant.model().item(1).setEnabled(bool(revised))
+        fp = (job_id, revised["content_hash"] if revised else None)
         if fp != getattr(self, "preview_fingerprint", None):
-            self.preview_variant.blockSignals(True); self.preview_variant.setCurrentIndex(1 if preview else 0)
+            self.preview_variant.blockSignals(True); self.preview_variant.setCurrentIndex(1 if revised else 0)
             self.preview_variant.blockSignals(False); self.preview_fingerprint = fp
-        self.work_listen.hide(); self.work_remix.setVisible(bool(preview) and not busy)
-        style_name = "" if preview else "primary"
+        self.work_listen.hide(); self.work_remix.setVisible(bool(revised) and not busy)
+        style_name = "" if revised else "primary"
         if self.work_narrate.objectName() != style_name:
             self.work_narrate.setObjectName(style_name); self._repolish(self.work_narrate)
-        self.work_narrate.setText("Tạo lại thuyết minh…" if preview else "Tạo thuyết minh…")
+        self.work_narrate.setText("Tạo lại thuyết minh…" if revised else "Tạo thuyết minh…")
         self.region_subtitle_remove.setVisible(bool(cfg.get("region_subtitles", {}).get("enabled")))
-        self.region_subtitle_cancel.setVisible(getattr(self.video_poster, "selecting", False))
+        self.region_subtitle_cancel.setVisible(getattr(self.video_poster, "selecting", False) and getattr(self, "selection_target", "subtitle") == "subtitle")
         self.show_audio_qa(job_id)
-        if preview and self.preview_variant.currentData() == "revised": path = Path(preview["path"])
+        self.update_step_rail(job, cfg, busy, has_text, has_tr, revised, changed)
+        if revised and self.preview_variant.currentData() == "revised": path = Path(revised["path"])
         if path.is_file() and not self.preview_audio_mode:
             self.load_center_video(path)
-            self.preview_caption.setText(name + (" · thuyết minh theo timeline" if preview and self.preview_variant.currentData() == "revised" else ""))
+            suffix = (" · bản đã xuất MP4" if revised and not preview else " · thuyết minh theo timeline") if revised and self.preview_variant.currentData() == "revised" else ""
+            self.preview_caption.setText(name + suffix)
         elif changed:
             self.player.stop(); self.player.setSource(QUrl())
             self.preview_stack.setCurrentWidget(self.preview_placeholder); self.preview_placeholder.setText("Video sẽ hiện khi tải/nhập xong.")
@@ -464,7 +492,29 @@ class StudioWindow(QMainWindow):
                         self.review_error, self.review_progress, self.save_review_button, self.approve_review_button):
                 ctl.hide()
             if job["mode"] != "download": self.load_review(job_id, incremental=True)
+            self.update_band_preview()
         self.refresh_timeline()
+
+    def update_step_rail(self, job, cfg, busy, has_text, has_tr, revised, changed):
+        """Status per step (✓ done · ● running) and, when another task is opened, jump to the next useful step."""
+        job_id = job["id"]
+        voiced = bool(self.repo.artifact(job_id, "dubbed_audio") or self.repo.artifact(job_id, "tts"))
+        captioned = bool(cfg.get("region_subtitles", {}).get("enabled") or cfg.get("channel_tag", {}).get("enabled"))
+        exported = bool(self.valid_exported_render(job_id))
+        done = [has_text, has_tr, voiced, captioned, exported]
+        stage = job["stage"] or ""
+        running_step = next((i for i, names in enumerate((("audio", "original_audio", "separation", "stt", "ocr", "transcript"),
+                             ("translate", "translation"), ("tts", "mixing", "preview"), ("region_subtitles",), ("render", "verify")))
+                             if stage in names), None) if busy else None
+        for i, b in enumerate(self.step_buttons):
+            mark = "  · đang chạy" if i == running_step else "  · xong" if done[i] else ""
+            text = f"{i + 1}   {self.step_titles[i]}{mark}"
+            if b.text() != text: b.setText(text)
+            if b.property("state") != ("running" if i == running_step else "done" if done[i] else ""):
+                b.setProperty("state", "running" if i == running_step else "done" if done[i] else ""); self._repolish(b)
+        if changed:
+            target = running_step if running_step is not None else next((i for i, ok in enumerate(done[:4]) if not ok), 4)
+            self.show_step(target)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -479,6 +529,22 @@ class StudioWindow(QMainWindow):
         from core.import_narration import preview_reference
         preview, ref = self.repo.artifact(job_id, "preview"), preview_reference(self.repo, job_id)
         return preview if preview and ref and preview["input_hash"] == ref["content_hash"] and Path(preview["path"]).is_file() else None
+
+    def valid_exported_render(self, job_id):
+        from storage.cleanup import valid_exported_render
+        return valid_exported_render(self.repo, job_id)
+
+    def playable_revised_media(self, job_id):
+        return self.valid_revised_preview(job_id) or self.valid_exported_render(job_id)
+
+    def release_player_if_using(self, paths=None, job_id=None):
+        current = Path(self.player.source().toLocalFile()).resolve() if self.player.source().isLocalFile() else None
+        targets = {Path(p).resolve() for p in (paths or [])}
+        hit = (job_id and self.workspace_job == job_id) or (current and current in targets)
+        if hit:
+            self.player.stop(); self.player.setSource(QUrl())
+            self.preview_audio_mode = False; self.preview_fingerprint = None
+            QApplication.processEvents()
 
     def show_audio_qa(self, job_id):
         art = self.repo.artifact(job_id, "dubbed_audio"); self.audio_qa_label.hide()
@@ -655,6 +721,13 @@ class StudioWindow(QMainWindow):
         row = self.jobs.currentRow()
         return None if row < 0 or self.jobs.item(row, 0) is None else self.jobs.item(row, 0).data(Qt.ItemDataRole.UserRole)
 
+    def _poll_jobs(self):
+        if (not self.queue.active and not self.queue.pending
+                and not self._proc_running("analysis") and not self._proc_running("recovery")
+                and self.player.playbackState() == self.player.PlaybackState.PlayingState):
+            return
+        self.refresh_jobs()
+
     def refresh_jobs(self):
         if self.closing or self.window_closed or self.showing_error: return
         selected, jobs = self.selected_job(), self.repo.list()
@@ -766,6 +839,10 @@ class StudioWindow(QMainWindow):
             elif action in ("archive", "restore"):
                 if self._busy(job_id): raise StudioError("job_busy", "Tạm dừng công việc trước khi lưu trữ.")
                 self.repo.archive(job_id, action == "archive"); self.refresh_jobs()
+            elif action == "clean_preview":
+                self.clean_job_preview(job_id)
+            elif action == "delete":
+                self.delete_job_action(job_id)
             elif action == "narrate": self.narrate_job(job_id)
             elif action == "listen": self.listen_narration(job_id)
             elif action == "recover_tts":
@@ -775,10 +852,108 @@ class StudioWindow(QMainWindow):
                     recover_remote_id(self.repo, self.workspace, job_id, remote)
                     self.statusBar().showMessage("Đã lưu mã xử lý. Bấm Tiếp tục để kiểm tra và tải audio; chưa gọi tạo mới.")
             elif action == "translate": self.open_review(); self.translate_review()
-            elif action == "details": self.job_details_section.setExpanded(True)
+            elif action == "details": self.job_details_section.show(); self.job_details_section.setExpanded(True)
             else: {"open": self.perform_job_action, "stop": self.cancel_selected, "retry": self.retry_selected,
                    "settings": self.open_job_settings, "preview": self.preview_selected, "folder": self.open_folder}[action]()
         except Exception as exc: self.error(exc)
+
+    def clean_job_preview(self, job_id):
+        from storage.cleanup import delete_job_previews, format_bytes, preview_files_for_job, valid_exported_render
+        if self._busy(job_id):
+            raise StudioError("job_busy", "Tạm dừng công việc trước khi xóa file preview.")
+        files = preview_files_for_job(self.repo, self.workspace, job_id)
+        if not files:
+            self.statusBar().showMessage("Task này không có file preview nào để xóa.")
+            return
+        total = sum(p.stat().st_size for p in files if p.is_file())
+        exported = bool(valid_exported_render(self.repo, job_id))
+        note = ("Video này đã xuất MP4 nên sau khi xóa preview bạn VẪN xem lại được Bản sửa trong app từ file MP4."
+                if exported else
+                "Video này CHƯA xuất MP4. Xóa preview sẽ giải phóng ổ đĩa nhưng cần bấm Áp dụng phụ đề / Trộn lại nếu muốn xem Bản sửa hoặc Xuất video.\n(Lời thoại, bản dịch và giọng AI33 vẫn được giữ nguyên.)")
+        if not self._confirm("Xóa file preview (nhẹ máy)", f"Xóa {len(files)} file preview ({format_bytes(total)}) của task này?\n\n{note}"):
+            return
+        self.release_player_if_using(paths=files)
+        res = delete_job_previews(self.repo, self.workspace, job_id)
+        self.refresh_jobs(); self.workspace_selection_changed()
+        self.statusBar().showMessage(f"Đã xóa {res['deleted']} file preview, giải phóng {format_bytes(res['freed_bytes'])}.")
+
+    def cleanup_all_previews(self):
+        from storage.cleanup import cleanup_previews, cleanup_temp_caches, format_bytes, scan_cleanable_previews, scan_cleanable_temp
+        try:
+            plan = scan_cleanable_previews(self.repo, self.workspace, include_unexported=False)
+            temp_plan = scan_cleanable_temp(self.repo, self.workspace)
+            include_unexported = False
+            if not plan["count"] and not temp_plan["count"]:
+                plan_all = scan_cleanable_previews(self.repo, self.workspace, include_unexported=True)
+                if not plan_all["count"]:
+                    QMessageBox.information(self, "Dọn preview & file tạm", "Ổ đĩa đã gọn; không có file preview hoặc file tạm trùng lặp nào cần dọn.")
+                    return
+                if not self._confirm(
+                    "Dọn preview & file tạm",
+                    f"Không có preview đã xuất hay file tạm dư, nhưng có {plan_all['count']} file preview ({format_bytes(plan_all['total_bytes'])}) của video chưa xuất.\n\n"
+                    "Nếu xóa, các video chưa xuất sẽ không xem được Bản sửa cho tới khi áp dụng lại phụ đề/trộn âm (không mất bản dịch hay giọng AI33).\nTiếp tục xóa?",
+                ):
+                    return
+                plan, include_unexported = plan_all, True
+            else:
+                total_bytes = plan["total_bytes"] + temp_plan["total_bytes"]
+                parts = []
+                if plan["count"]:
+                    parts.append(f"• {plan['count']} file preview cũ / đã xuất MP4 ({format_bytes(plan['total_bytes'])})")
+                if temp_plan["count"]:
+                    parts.append(f"• {temp_plan['count']} file tạm trùng lặp (OCR proxy / WAV trộn dư: {format_bytes(temp_plan['total_bytes'])})")
+                if not self._confirm(
+                    "Dọn preview & file tạm",
+                    f"Có thể giải phóng {format_bytes(total_bytes)}:\n" + "\n".join(parts) + "\n\n"
+                    "Các video đã xuất MP4 VẪN xem lại được Bản sửa trong app. Video gốc, bản dịch, giọng AI33 và file MP4 xuất ra không bị đụng tới.\nTiếp tục dọn?",
+                ):
+                    return
+            self.release_player_if_using(paths=plan["files"] + temp_plan["files"])
+            res = cleanup_previews(self.repo, self.workspace, include_unexported=include_unexported)
+            tres = cleanup_temp_caches(self.repo, self.workspace)
+            self.refresh_jobs(); self.workspace_selection_changed()
+            extra = f" ({len(res['failed'])} file đang mở chưa xóa được)" if res["failed"] else ""
+            self.statusBar().showMessage(f"Đã dọn {res['deleted'] + tres['deleted']} file, giải phóng {format_bytes(res['freed_bytes'] + tres['freed_bytes'])}{extra}.")
+        except Exception as exc:
+            self.error(exc)
+
+    def startup_cleanup(self):
+        """Automatic anti-bloat sweep once per launch, only while nothing is queued or running."""
+        if self.closing or self.window_closed or self.queue.active or self.queue.pending:
+            return
+        from storage.cleanup import startup_sweep, format_bytes
+        try:
+            freed = startup_sweep(self.repo, self.workspace)["freed_bytes"]
+        except Exception:
+            return
+        if freed:
+            self.statusBar().showMessage(f"Đã tự dọn {format_bytes(freed)} file tạm/thừa · video gốc và video đã xuất được giữ nguyên.", 8000)
+
+    def delete_job_action(self, job_id):
+        from storage.cleanup import delete_job, estimate_job_storage, format_bytes
+        if self._busy(job_id):
+            raise StudioError("job_busy", "Tạm dừng công việc trước khi xóa task.")
+        name = self.repo.task_names().get(job_id) or self.jobs.item(self.jobs.currentRow(), 1).text().splitlines()[0]
+        total = estimate_job_storage(self.repo, self.workspace, job_id)
+        if not self._confirm(
+            "Xóa task vĩnh viễn",
+            f"Xóa vĩnh viễn task “{name}” và giải phóng {format_bytes(total)} dữ liệu tạm (workspace + preview)?\n\n"
+            "• Sẽ xóa: mục khỏi Thư viện, lời thoại, bản dịch, audio tạm và file preview trong thư mục ứng dụng.\n"
+            "• KHÔNG xóa: video gốc trên máy bạn và file MP4 bạn đã xuất ra.",
+        ):
+            return
+        self.release_player_if_using(job_id=job_id)
+        res = delete_job(self.repo, self.workspace, job_id)
+        if self.workspace_job == job_id:
+            self.workspace_job = None; self.review_job = None; self.review_rows = []
+            self.editor.setRowCount(0)
+        self.refresh_jobs()
+        if self.jobs.rowCount() == 0:
+            self.updating_source = True; self.source.clear(); self.updating_source = False
+            self.source_changed("")
+        else:
+            self.workspace_selection_changed()
+        self.statusBar().showMessage(f"Đã xóa task “{name}”, giải phóng {format_bytes(res['freed_bytes'])}.")
 
     def show_details(self):
         job_id = self.selected_job()
@@ -807,7 +982,7 @@ class StudioWindow(QMainWindow):
         if any((self.workspace.owned(job_id) / n).is_file() for n in ("transcript.json", "translation.json", "translation.partial.json")): self.open_review()
         elif job["status"] in STOPPED_STATES: self.retry_selected()
         elif job["status"] == "completed": self.open_folder()
-        else: self.job_details_section.setExpanded(True)
+        else: self.job_details_section.show(); self.job_details_section.setExpanded(True)
 
     def open_job_settings(self):
         if getattr(self, "settings_job_id", None): self.close_job_settings()
@@ -817,7 +992,7 @@ class StudioWindow(QMainWindow):
         self.default_translation_fields = self.translation_fields()
         self.set_translation_fields(config); self.set_translation_service_fields(read_service(self.workspace))
         self.provider.setEnabled(False); self.translation_model.setEnabled(False)
-        self.settings_heading.setText("Cài đặt cho công việc " + self.settings_job_id[:10])
+        self.settings_heading.setText("Cài đặt cho công việc " + self.settings_job_id[:10]); self.settings_heading.show()
         self.settings_caption.setText("Provider/model dùng chung cho mọi công việc. Ở đây chỉ áp dụng giới hạn riêng cho công việc đã chọn.")
         for i in (1, 2, 3): self.settings_sections.setTabVisible(i, False)
         self.settings_navigation.setEnabled(False); self.save_settings_button.hide()
@@ -827,7 +1002,7 @@ class StudioWindow(QMainWindow):
 
     def close_job_settings(self):
         self.settings_job_id = None; self.job_settings_box.hide()
-        self.settings_heading.setText("Cài đặt dùng chung")
+        self.settings_heading.setText("Cài đặt dùng chung"); self.settings_heading.hide()
         self.settings_caption.setText("Mọi công việc dùng cùng provider, model và API key đã lưu. Thay đổi không tự chạy dịch.")
         for i in (1, 2, 3): self.settings_sections.setTabVisible(i, True)
         self.settings_navigation.setEnabled(True); self.save_settings_button.show()
@@ -841,8 +1016,8 @@ class StudioWindow(QMainWindow):
     def set_translation_fields(self, config):
         self.provider.setCurrentText(config.get("provider", "openai"))
         self.translation_model.setText(config.get("model", DEFAULT_MODELS[self.provider.currentText()]))
-        for key, w, default in (("batch_size", self.batch_size, 5), ("max_words", self.max_words, 300),
-                                ("max_chars", self.max_chars, 2000), ("max_output_tokens", self.output_tokens, 4096)):
+        for key, w, default in (("batch_size", self.batch_size, 40), ("max_words", self.max_words, 3000),
+                                ("max_chars", self.max_chars, 8000), ("max_output_tokens", self.output_tokens, 8192)):
             w.setValue(config.get(key, default))
 
     def set_translation_service_fields(self, service):
@@ -1031,8 +1206,9 @@ class StudioWindow(QMainWindow):
             if data.get("ocr"): hint += f" · OCR đã đối chiếu {data['ocr'].get('matched_rows', 0)} đoạn, sửa {len(data['ocr'].get('changes', []))} nhóm câu."
             if uncertain or data.get("warnings"): hint += f" · Cần duyệt lời gốc: {uncertain} đoạn có cảnh báo. " + " ".join(data.get("warnings", []))
             self.review_hint.setText(hint)
-            self.translate_button.setEnabled(bool(self.review_rows) and not live)
-            self.translate_button.setVisible(bool(self.review_rows) and not live and job["mode"] == "transcribe")
+            can_translate_tr = bool(self.review_rows) and job["mode"] == "transcribe" and not self._busy(job_id) and job["status"] in ("completed", "awaiting_review", *STOPPED_STATES)
+            self.translate_button.setEnabled(can_translate_tr)
+            self.translate_button.setVisible(can_translate_tr)
             source = job["local_source"] or job["source_url"] or job_id[:10]
             name = self.repo.task_names().get(job_id) or (Path(source).name if job["local_source"] else "Lời thoại & bản dịch")
             self.review_label.setText(f"{name} · {len(self.review_rows)} đoạn")
@@ -1040,7 +1216,7 @@ class StudioWindow(QMainWindow):
             self.review_progress.setVisible(job["mode"] == "translate" and completed < len(self.review_rows))
             self.review_progress.setRange(0, max(1, len(self.review_rows))); self.review_progress.setValue(completed)
 
-            time_font, time_color = QFont("Consolas", 9), QColor("#8ea0b8")
+            time_font, time_color = QFont("Consolas", 9), QColor("#64748b")
             self.editor.setUpdatesEnabled(False)
             try:
                 self.editor.setRowCount(len(self.review_rows))
@@ -1059,7 +1235,9 @@ class StudioWindow(QMainWindow):
                     if row.get("warnings"): self.editor.item(i, 2).setToolTip("\n".join(row["warnings"]))
                     tr_cell = QTableWidgetItem(row["translated_text"]) if editable else readonly_item(row["translated_text"])
                     tr_cell.setToolTip("\n".join(row.get("warnings", [])))
-                    if APPROXIMATION_WARNING in row.get("warnings", []): tr_cell.setForeground(QColor("#f4c269"))
+                    if APPROXIMATION_WARNING in row.get("warnings", []):
+                        tr_cell.setForeground(QColor("#b45309"))
+                        tr_cell.setBackground(QColor("#fffbeb"))
                     self.editor.setItem(i, 3, tr_cell)
                 if not incremental or not prev_rows: self.editor.resizeRowsToContents()
                 if hasattr(self, "editor_search") and self.editor_search.text().strip(): self.filter_editor_rows(self.editor_search.text())
@@ -1091,7 +1269,7 @@ class StudioWindow(QMainWindow):
         try:
             parent = self.repo.get(self.review_job)
             if self._busy(self.review_job) or (parent["mode"] == "translate" and not restart): return
-            allowed = ("completed", "awaiting_review", *STOPPED_STATES) if restart else ("completed", "awaiting_review")
+            allowed = ("completed", "awaiting_review", *STOPPED_STATES)
             if parent["status"] not in allowed: raise StudioError("review_state", "Cần transcript đã xử lý xong để dịch.")
             self.save_pending_review(); settings = self.build_config(); settings["translation"].update(read_service(self.workspace))
             notice = "Dịch lại toàn bộ từ lời gốc hiện tại, không nhận diện âm thanh lại. Bản dịch cũ được sao lưu; giọng/Bản sửa cần tạo lại.\n" if restart else ""
@@ -1155,9 +1333,25 @@ class StudioWindow(QMainWindow):
             path, _ = QFileDialog.getSaveFileName(self, "Xuất video MP4 · thư mục video riêng", str(output_directory(config, "videos") / name), "Video MP4 (*.mp4)")
             if not path: return
             if not Path(path).suffix: path += ".mp4"
-            prepare_export(self.repo, self.workspace, job_id, path, overwrite=True)
+            self.release_player_if_using(job_id=job_id)
+            prepare_export(self.repo, self.workspace, job_id, path, overwrite=True, cleanup_preview=True)
             self.queue.enqueue(job_id); self.refresh_jobs(); self.tabs.setCurrentIndex(0)
         except Exception as exc: self.error(exc)
+
+    def _paint_swatch(self, btn, color_hex):
+        btn.setText(color_hex)
+        btn.setStyleSheet(f"border-left: 14px solid {color_hex}; padding-left: 8px; text-align: left;")
+
+    def _start_poster_selection(self, job_id, kind, region, preview_text=""):
+        source = self.repo.artifact(job_id, "source")
+        path = Path(source["path"]) if source else Path(self.repo.get(job_id)["local_source"] or "")
+        if not path.is_file():
+            raise StudioError("tag_source" if kind == "tag" else "subtitle_source", "Cần video nguồn local để chọn vùng.")
+        pos = self.player.position(); self.player.pause(); self.preview_variant.setCurrentIndex(0)
+        self.preview_audio_mode = False; self.load_center_video(path); self.player.setPosition(pos)
+        self.selection_target = kind
+        self.video_poster.setSelectionMode(True, region, kind=kind, preview_text=preview_text)
+        self.request_poster(path, pos)
 
     def begin_region_subtitles(self):
         if not (job_id := self.selected_job()): return
@@ -1166,16 +1360,73 @@ class StudioWindow(QMainWindow):
             if self._busy(job_id): raise StudioError("job_busy", "Chờ công việc hiện tại hoàn tất trước khi chọn vùng.")
             from core.narration import translation_input
             translation_input(self.repo, self.workspace, job_id)
-            source = self.repo.artifact(job_id, "source")
-            path = Path(source["path"]) if source else Path(self.repo.get(job_id)["local_source"] or "")
-            if not path.is_file(): raise StudioError("subtitle_source", "Cần video nguồn local để chọn vùng.")
-            pos = self.player.position(); self.player.pause(); self.preview_variant.setCurrentIndex(0)
-            self.preview_audio_mode = False; self.load_center_video(path); self.player.setPosition(pos)
             self.subtitle_region_job = job_id
-            self.video_poster.setSelectionMode(True, getattr(self, "subtitle_selected_region", None))
+            self._start_poster_selection(job_id, "subtitle", getattr(self, "subtitle_selected_region", None))
             self.update_subtitle_effect_controls(); self.region_subtitle_tools.setExpanded(True)
             self.region_subtitle_status.setText("Kéo chuột trên hình video để chọn vùng. Có thể kéo lại; Esc để hủy.")
-            self.request_poster(path, pos)
+        except Exception as exc: self.error(exc)
+
+    def current_channel_tag(self, enabled=True):
+        return {"enabled": enabled, "text": self.tag_text.text().strip(), "region": getattr(self, "tag_selected_region", None),
+                "font_name": self.tag_font.currentFont().family(), "font_size": self.tag_size.value(),
+                "font_color": self.tag_font_color, "opacity": self.tag_opacity.value(), "bg_mode": self.tag_bg_mode.currentData()}
+
+    def set_channel_tag_ui(self, tag, job_id=None):
+        from core.channel_tag import DEFAULT_CHANNEL_TAG
+        cfg = {**DEFAULT_CHANNEL_TAG, **(tag or {})}
+        self.tag_text.blockSignals(True); self.tag_text.setText(cfg.get("text") or ""); self.tag_text.blockSignals(False)
+        self.tag_bg_mode.setCurrentIndex(max(0, self.tag_bg_mode.findData(cfg.get("bg_mode", "pill"))))
+        self.tag_size.setValue(int(cfg.get("font_size", 32))); self.tag_opacity.setValue(int(cfg.get("opacity", 85)))
+        self.tag_font.setCurrentFont(QFont(cfg.get("font_name", "Segoe UI")))
+        self.tag_font_color = cfg.get("font_color", "#FFFFFF"); self._paint_swatch(self.tag_color_btn, self.tag_font_color)
+        self.tag_selected_region = cfg.get("region")
+        if job_id is not None: self.tag_region_job = job_id
+        r = self.tag_selected_region
+        self.tag_status.setText(f"Đã có vùng tagname (rộng {r['w']:.0%}, cao {r['h']:.0%}). Có thể kéo chọn lại." if r else "Nhập tên kênh rồi kéo chọn vị trí trên hình video.")
+        self.update_channel_tag_controls()
+
+    def load_channel_tag_ui_defaults(self, job_id=None):
+        from core.channel_tag import load_channel_tag_defaults
+        self.set_channel_tag_ui(load_channel_tag_defaults(self.workspace), job_id=job_id)
+
+    def choose_tag_color(self):
+        if (color := QColorDialog.getColor(QColor(self.tag_font_color), self, "Màu chữ tagname kênh")).isValid():
+            self.tag_font_color = color.name().upper(); self._paint_swatch(self.tag_color_btn, self.tag_font_color)
+
+    def update_channel_tag_controls(self, *_):
+        if not hasattr(self, "tag_apply_button"): return
+        text = self.tag_text.text().strip()
+        if getattr(self.video_poster, "selecting", False) and getattr(self, "selection_target", "") == "tag":
+            self.video_poster.setPreviewText(text or "@Tagname")
+        self.tag_apply_button.setEnabled(self.channel_tag_tools.isEnabled() and bool(text) and bool(getattr(self, "tag_selected_region", None)))
+
+    def begin_channel_tag(self):
+        if not (job_id := self.selected_job()): return
+        try:
+            self.save_pending_review()
+            if self._busy(job_id): raise StudioError("job_busy", "Chờ công việc hiện tại hoàn tất trước khi chọn vùng.")
+            self.tag_region_job = job_id
+            self._start_poster_selection(job_id, "tag", getattr(self, "tag_selected_region", None), self.tag_text.text().strip() or "@Tagname")
+            self.channel_tag_tools.setExpanded(True); self.tag_cancel_button.show(); self.region_subtitle_cancel.hide()
+            self.tag_status.setText("Kéo chuột trên hình video để tạo vùng đặt tagname kênh. Esc để hủy.")
+        except Exception as exc: self.error(exc)
+
+    def save_channel_tag_default(self):
+        try:
+            from core.channel_tag import save_channel_tag_defaults
+            save_channel_tag_defaults(self.workspace, self.current_channel_tag(enabled=False))
+            self.tag_status.setText("Đã lưu mẫu tagname kênh mặc định cho các video sau.")
+            self.statusBar().showMessage("Đã lưu mẫu tagname kênh mặc định.")
+        except Exception as exc: self.error(exc)
+
+    def apply_channel_tag(self, remove=False):
+        if not (job_id := self.selected_job()): return
+        try:
+            self.save_pending_review()
+            from core.channel_tag import prepare_channel_tag
+            prepare_channel_tag(self.repo, self.workspace, job_id, self.current_channel_tag(enabled=not remove))
+            self.video_poster.setSelectionMode(False); self.player.stop(); self.preview_variant.setCurrentIndex(0)
+            self.tag_cancel_button.hide(); self.queue.enqueue(job_id); self.refresh_jobs()
         except Exception as exc: self.error(exc)
 
     def current_subtitle_style(self):
@@ -1188,14 +1439,23 @@ class StudioWindow(QMainWindow):
         if style["font_name"] not in QFontDatabase.families():
             QFontDatabase.addApplicationFont(str(resolve_font(style["font_name"])[0]))
         self.region_subtitle_size.setValue(style["font_size"]); self.region_subtitle_font.setCurrentFont(QFont(style["font_name"]))
-        self.subtitle_font_color = style["font_color"]; self.region_subtitle_color.setText(style["font_color"])
-        self.region_subtitle_color.setStyleSheet(f"border-left: 14px solid {style['font_color']}; padding-left: 8px; text-align: left;")
+        self.subtitle_font_color = style["font_color"]; self._paint_swatch(self.region_subtitle_color, style["font_color"])
 
     def choose_subtitle_color(self):
         if (color := QColorDialog.getColor(QColor(self.subtitle_font_color), self, "Màu phụ đề")).isValid():
             self.set_subtitle_style({**self.current_subtitle_style(), "font_color": color.name()})
 
     def region_subtitle_selected(self, region):
+        if getattr(self, "selection_target", "subtitle") == "tag":
+            if getattr(self, "tag_region_job", None) != self.workspace_job: return
+            try:
+                from core.channel_tag import validate_tag_region
+                self.tag_selected_region = validate_tag_region(region)
+                self.tag_status.setText(f"Vùng tagname: rộng {region['w']:.0%}, cao {region['h']:.0%}. Bấm “2. Áp dụng tagname” để gắn lên video.")
+                self.update_channel_tag_controls()
+            except StudioError as exc:
+                self.tag_selected_region = None; self.update_channel_tag_controls(); self.tag_status.setText(str(exc))
+            return
         if self.subtitle_region_job != self.workspace_job: return
         try:
             from core.region_subtitles import validate_region
@@ -1206,7 +1466,13 @@ class StudioWindow(QMainWindow):
             self.subtitle_selected_region = None; self.region_subtitle_apply.setEnabled(False); self.region_subtitle_status.setText(str(exc))
 
     def cancel_region_selection(self):
-        self.video_poster.setSelectionMode(False); self.region_subtitle_status.setText("Đã thoát chọn vùng. Bản sửa chưa thay đổi.")
+        was_tag = getattr(self, "selection_target", "subtitle") == "tag"
+        self.video_poster.setSelectionMode(False)
+        self.tag_cancel_button.hide(); self.region_subtitle_cancel.hide()
+        if was_tag:
+            self.tag_status.setText("Đã thoát chọn vùng tagname. Video chưa thay đổi.")
+        else:
+            self.region_subtitle_status.setText("Đã thoát chọn vùng. Bản sửa chưa thay đổi.")
 
     def apply_region_subtitles(self, remove=False):
         if not (job_id := self.selected_job()): return
@@ -1237,6 +1503,20 @@ class StudioWindow(QMainWindow):
         elif not getattr(self.video_poster, "selecting", False):
             self.region_subtitle_status.setText("Đã có vùng phụ đề; có thể kéo chọn lại." if getattr(self, "subtitle_selected_region", None) else "Kéo chọn vùng che chữ và đặt phụ đề trên video.")
         self.video_poster.setCropMargins(self.region_crop_top.value(), self.region_crop_bottom.value())
+        self.update_band_preview()
+
+    def update_band_preview(self, *_):
+        """Live preview of the 'Dải đen trên / dưới' areas on the frame while the user adjusts them."""
+        if self.region_subtitle_mask.currentData() != "bands" or not self.workspace_job:
+            self.video_poster.setBandPreview(None); return
+        sample = next((r.get("translated_text", "").strip() for r in self.review_rows if r.get("translated_text", "").strip()), "") or "Phụ đề tiếng Việt sẽ nằm ở đây"
+        self.video_poster.setBandPreview(self.region_band_top.value(), self.region_band_bottom.value(), (sample, self.region_subtitle_size.value()))
+        playing = self.player.playbackState() == self.player.PlaybackState.PlayingState
+        if not playing and not self.preview_audio_mode and self.preview_stack.currentWidget() is not self.video_poster:
+            if hasattr(self.video_poster, "original") and not self.video_poster.original.isNull():
+                self.preview_stack.setCurrentWidget(self.video_poster)
+            elif self.player.source().isLocalFile():
+                self.request_poster(self.player.source().toLocalFile(), self.player.position())
 
     def remix_selected(self):
         if not (job_id := self.selected_job()): return
@@ -1301,7 +1581,7 @@ class StudioWindow(QMainWindow):
         except Exception as exc: self.error(exc)
 
     def listen_narration(self, job_id):
-        if self.valid_revised_preview(job_id):
+        if self.playable_revised_media(job_id):
             self.preview_audio_mode = False; self.preview_variant.setCurrentIndex(1); self.workspace_selection_changed(); self.play_video(); return
         art = self.repo.artifact(job_id, "tts")
         if art and Path(art["path"]).is_file():
@@ -1377,7 +1657,11 @@ class StudioWindow(QMainWindow):
         self.clear_app_cookies_button.setEnabled(summary["exists"])
 
     def current_download_settings(self):
-        return {"cookie_source": self.cookie_source.currentData(), "cookie_file": self.cookie_file.text().strip()}
+        return {
+            "cookie_source": self.cookie_source.currentData(),
+            "cookie_file": self.cookie_file.text().strip(),
+            "max_resolution": self.download_max_res.currentData(),
+        }
 
     def store_settings(self):
         try:
@@ -1392,6 +1676,7 @@ class StudioWindow(QMainWindow):
 
     def load_settings(self):
         dl = load_download_settings(self.workspace)
+        if (idx := self.download_max_res.findData(dl.get("max_resolution", 1080))) >= 0: self.download_max_res.setCurrentIndex(idx)
         if (idx := self.cookie_source.findData(dl["cookie_source"])) >= 0: self.cookie_source.setCurrentIndex(idx)
         self.cookie_file.setText(dl["cookie_file"])
         self.refresh_app_cookie_status()
@@ -1492,103 +1777,12 @@ class StudioWindow(QMainWindow):
         finally: self.close_in_progress = False
 
 
-STYLE = """
-QMainWindow, QWidget { background: #11151d; color: #dfe7f3; font-family: 'Segoe UI'; font-size: 12px; }
-QFrame#topBar, QFrame#sourceBar { background: #171d28; border: 1px solid #263143; border-radius: 8px; }
-QFrame#topBar QLabel, QFrame#sourceBar QLabel, QWidget#libraryPane QLabel, QWidget#previewPane QLabel, QWidget#toolPane QLabel, QFrame#card QLabel, QFrame#card QCheckBox, QFrame#accentCard QLabel, QFrame#accentCard QCheckBox, QWidget#disclosureBody { background: transparent; }
-QFrame#topBar QLabel#brandIcon { background: #2f6feb; color: #ffffff; font-size: 11px; font-weight: 700; border-radius: 6px; }
-QLabel#brandTitle { font-size: 14px; font-weight: 700; color: #f0f5fd; padding: 0 2px; }
-QFrame#topBar QLabel#headerPill { background: #1e2736; color: #9bb0cb; border: 1px solid #2e3b50; border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600; }
-QFrame#topBar QLabel#headerPill[state="running"] { background: #18314d; color: #7cc0ff; border-color: #36699e; }
-QWidget#libraryPane, QWidget#previewPane, QWidget#toolPane { background: #171d28; border: 1px solid #263143; border-radius: 8px; }
-QLabel#viewerTitle { font-size: 13px; font-weight: 600; color: #edf3fc; }
-QStackedWidget#videoStage { background: #0b0e14; border: 1px solid #202838; border-radius: 6px; }
-QLabel#videoPlaceholder { background: #0b0e14; color: #8b9bb3; font-size: 13px; border-radius: 6px; }
-QFrame#segmentedBar { background: #10141c; border: 1px solid #253042; border-radius: 7px; }
-QPushButton#segmentTab { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 6px 10px; color: #93a4bc; font-weight: 600; }
-QPushButton#segmentTab:hover { color: #e6eef9; background: #1b2332; }
-QPushButton#segmentTab:checked { background: #273954; border-color: #4672ad; color: #f4f8ff; }
-QFrame#card { background: #1c2331; border: 1px solid #2b374b; border-radius: 7px; }
-QFrame#accentCard { background: #192436; border: 1px solid #324c70; border-radius: 7px; }
-QLabel#title { font-size: 20px; font-weight: 600; color: #eef4fc; padding-bottom: 6px; }
-QLabel#subtitle { color: #9eb0c8; padding-bottom: 10px; }
-QLabel#sectionTitle { font-size: 13px; font-weight: 600; color: #eef4fc; }
-QLabel#muted { color: #94a4bc; font-size: 11.5px; }
-QLabel#emptyHint { color: #7f90a8; font-size: 11.5px; padding: 18px 8px; }
-QLabel#eyebrow { color: #7f91ab; font-size: 10.5px; font-weight: 700; letter-spacing: 0.5px; padding: 2px 0; }
-QLabel#eyebrowAccent { color: #75b7ff; font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; }
-QLabel#timecode { color: #f5a65b; font-family: 'Consolas'; font-size: 12px; font-weight: 600; }
-QWidget#libraryPane QLabel#countBadge { background: #222c3d; color: #b8c9e0; border: 1px solid #324158; border-radius: 9px; padding: 1px 8px; font-size: 11px; font-weight: 600; min-width: 18px; }
-QWidget#toolPane QLabel#statusBadge { background: #141a24; color: #c2d0e4; border: 1px solid #2c394d; border-radius: 6px; padding: 5px 9px; font-weight: 600; }
-QWidget#toolPane QLabel#statusBadge[tone="revised"], QWidget#toolPane QLabel#statusBadge[tone="completed"] { background: #142c27; color: #63ddb5; border-color: #255a4e; }
-QWidget#toolPane QLabel#statusBadge[tone="running"] { background: #152b45; color: #7cc0ff; border-color: #2f5e94; }
-QWidget#toolPane QLabel#statusBadge[tone="attention"] { background: #2f2719; color: #f6c96e; border-color: #5e4b25; }
-QWidget#toolPane QLabel#statusBadge[tone="error"] { background: #331d21; color: #f59494; border-color: #6b353c; }
-QWidget#toolPane QLabel#qaBadge { background: #142a25; color: #74d9b8; border: 1px solid #234f44; border-radius: 5px; padding: 7px 9px; font-size: 11px; }
-QWidget#toolPane QLabel#warning, QLabel#warning { color: #f4d08c; background: #2f261c; border: 1px solid #59462a; border-radius: 6px; padding: 8px 10px; }
-QTabWidget#editDock::pane { background: #171d28; border: 1px solid #263143; border-radius: 8px; top: -1px; }
-QTabWidget#settingsSections::pane { border: 0; background: transparent; }
-QTabBar::tab { padding: 7px 16px; margin-right: 4px; background: #131822; color: #8d9db5; border: 1px solid transparent; border-top-left-radius: 6px; border-top-right-radius: 6px; border-bottom: 2px solid transparent; font-weight: 600; }
-QTabBar::tab:hover { color: #dce6f5; background: #1c2432; }
-QTabBar::tab:selected { color: #f4f8ff; background: #171d28; border-color: #263143; border-bottom: 2px solid #4ea1ff; }
-QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: #10141c; color: #e4ecf8; border: 1px solid #2c384c; border-radius: 6px; padding: 6px 8px; selection-background-color: #2c5282; }
-QLineEdit:hover, QPlainTextEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: #3e506b; }
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid #4ea1ff; }
-QComboBox QAbstractItemView { background: #18202e; color: #e4ecf8; border: 1px solid #35455e; selection-background-color: #2a4972; outline: 0; padding: 4px; }
-QPushButton, QToolButton { background: #222b3b; color: #e4ecf8; border: 1px solid #334259; border-radius: 6px; padding: 7px 12px; font-weight: 500; }
-QPushButton:hover, QToolButton:hover { background: #2c384d; border-color: #465a78; }
-QPushButton:pressed, QToolButton:pressed { background: #1b2330; }
-QPushButton:checked, QToolButton:checked { background: #273e5c; border-color: #548bd4; }
-QPushButton:disabled, QToolButton:disabled { background: #1a202c; border-color: #263042; color: #5e6f86; }
-QPushButton#compactButton { padding: 5px 10px; }
-QPushButton#primary { background: #2d66be; border: 1px solid #4883db; color: #ffffff; font-weight: 600; padding: 7px 14px; }
-QPushButton#primary:hover { background: #3875d4; border-color: #5e97eb; }
-QPushButton#primary:pressed { background: #2454a1; }
-QPushButton#primary:disabled { background: #1d2c40; border-color: #293d57; color: #667b96; }
-QPushButton:focus, QToolButton:focus { border: 1px solid #58b8ff; }
-QToolButton#splitButton { padding: 7px 28px 7px 12px; font-weight: 600; }
-QToolButton#splitButton::menu-button { width: 22px; border-left: 1px solid #384963; border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-QToolButton#splitButton::menu-button:hover { background: #34445e; }
-QToolButton#menuPill { padding: 7px 22px 7px 12px; }
-QToolButton#menuPill::menu-indicator { subcontrol-origin: padding; subcontrol-position: right center; right: 7px; }
-QToolButton#disclosure { background: transparent; border: 0; border-radius: 5px; color: #c2d1e6; font-weight: 600; padding: 6px 4px; text-align: left; }
-QToolButton#disclosure:hover { background: #232c3d; color: #eef4fc; }
-QToolButton#taskMenu { background: transparent; border: 1px solid transparent; border-radius: 5px; color: #93a6c0; font-size: 14px; font-weight: 700; padding: 0; }
-QToolButton#taskMenu:hover { background: #29364a; border-color: #3c4f6b; color: #f0f5fd; }
-QToolButton#taskMenu::menu-indicator { image: none; width: 0; }
-QSlider::groove:horizontal, QSlider::add-page:horizontal { height: 6px; background: #232d3d; border-radius: 3px; }
-QSlider::sub-page:horizontal { background: #4ea1ff; border-radius: 3px; }
-QSlider::handle:horizontal { background: #e8f1ff; border: 2px solid #4ea1ff; width: 12px; height: 12px; margin: -5px 0; border-radius: 7px; }
-QSlider::handle:horizontal:hover { background: #ffffff; border-color: #7cc0ff; }
-QCheckBox { spacing: 7px; padding: 3px 0; color: #d7e2f0; }
-QTableWidget#libraryTable { background: transparent; border: 0; outline: 0; selection-background-color: transparent; }
-QTableWidget#libraryTable::item, QTableWidget#libraryTable::item:selected { background: transparent; border: 0; padding: 0; }
-QTableWidget#transcriptTable { background: #10141c; alternate-background-color: #151b26; border: 1px solid #263143; border-radius: 6px; selection-background-color: #243b59; selection-color: #f4f8ff; outline: 0; }
-QTableWidget#transcriptTable::item { padding: 7px 9px; border-bottom: 1px solid #1e2636; }
-QHeaderView::section { background: #1b2332; color: #a9bad1; font-weight: 600; padding: 7px 9px; border: 0; border-bottom: 1px solid #2b374b; }
-QMenu { background: #192231; color: #e4ecf8; border: 1px solid #364761; border-radius: 7px; padding: 5px; }
-QMenu::item { padding: 7px 18px; border-radius: 4px; }
-QMenu::item:selected { background: #2a4a73; color: #ffffff; }
-QMenu::separator { height: 1px; background: #2b384d; margin: 4px 8px; }
-QToolTip { background: #1d2738; color: #eef4fc; border: 1px solid #3c506e; border-radius: 5px; padding: 5px 8px; }
-QSplitter::handle { background: transparent; width: 6px; height: 6px; }
-QSplitter::handle:hover { background: #386196; border-radius: 3px; }
-QScrollArea { border: 0; background: transparent; }
-QScrollArea > QWidget > QWidget { background: transparent; }
-QScrollBar:vertical { background: transparent; width: 8px; margin: 2px 0; }
-QScrollBar:horizontal { background: transparent; height: 8px; margin: 0 2px; }
-QScrollBar::handle { background: #36445a; min-height: 28px; min-width: 28px; border-radius: 4px; }
-QScrollBar::handle:hover { background: #4c607e; }
-QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { width: 0; height: 0; background: none; }
-QStatusBar { background: #11151d; color: #8495ad; font-size: 11px; border-top: 1px solid #1e2636; }
-QProgressBar { background: #10141c; color: #dce7f5; border: 1px solid #2b394f; border-radius: 5px; text-align: center; font-size: 11px; font-weight: 600; }
-QProgressBar::chunk { background: #2f81d9; border-radius: 4px; }
-"""
+from app.theme import STYLE, apply_light_theme  # noqa: E402  (kept importable from app.desktop)
 
 
 def main(workspace=Path(".studio")):
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setApplicationName("AI Video Studio"); app.setStyle("Fusion"); app.setStyleSheet(STYLE)
+    app.setApplicationName("AI Video Studio"); apply_light_theme(app)
     try: window = StudioWindow(workspace)
     except Exception as exc:
         QMessageBox.critical(None, "Không mở được AI Video Studio", str(exc) if isinstance(exc, StudioError) else "Kiểm tra workspace và dependency.")

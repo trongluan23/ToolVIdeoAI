@@ -16,20 +16,21 @@ CONTROL_RATE = 1000
 
 def build_control(voice, destination, token):
     """Stream PCM analysis and a small control-only WAV; no AI or transcript timing."""
-    levels = array.array("f")
+    import numpy as np
+    levels = []
     with wave.open(str(voice), "rb") as stream:
         rate, channels, width, frames = stream.getframerate(), stream.getnchannels(), stream.getsampwidth(), stream.getnframes()
         if width != 2 or channels not in (1, 2):
             raise StudioError("mix_format", "Giọng để trộn cần PCM 16 bit mono/stereo.")
         chunk = max(1, round(rate*WINDOW_MS/1000))
-        while data := stream.readframes(chunk):
+        per_window = chunk * channels
+        while data := stream.readframes(chunk * 500):
             token.check()
-            values = array.array("h", data)
-            if sys.byteorder != "little":
-                values.byteswap()
-            # Odd stride samples both channels of a stereo input.
-            sampled = values[::3]
-            levels.append(math.sqrt(sum(v*v for v in sampled)/max(1,len(sampled)))/32768)
+            values = np.frombuffer(data, dtype="<i2").astype(np.float64)
+            for start in range(0, values.size, per_window):
+                # Odd stride samples both channels of a stereo input.
+                sampled = values[start:start+per_window:3]
+                levels.append(math.sqrt(float(np.dot(sampled, sampled))/max(1, sampled.size))/32768)
     peak_rms = max(levels, default=0)
     threshold = max(.0005, peak_rms*.045)
     groups = []

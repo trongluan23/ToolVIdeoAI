@@ -58,20 +58,4 @@ def run_remix(repo, workspace, job_id, config, token, limits, progress):
     mix = validate_mix(config["tts_mix"])
     background, warnings = ensure_background(repo, workspace, job_id, source, mix, token, limits, progress)
     report.update(input_hash=digest, warnings=warnings, local_remix=True)
-    result = finish_timeline(repo, workspace, job_id, config, token, limits, progress, rows, source, validate_settings(config["tts"]), mix, report, aligned, report["segments"], background)
-    caption_plan = config.get("region_subtitles", {})
-    if caption_plan.get("enabled"):
-        # Remix changes only audio: retain the user's chosen blur/caption region.
-        from core.region_subtitles import prepare_region_subtitles, run_region_subtitles
-        from utils.common import atomic_json
-        prepare_region_subtitles(repo, workspace, job_id, caption_plan["region"], font_size=caption_plan["font_size"], blur=caption_plan["blur"],
-            mask_mode=caption_plan.get("mask_mode","blur"),crop_top=caption_plan.get("crop_top",0),crop_bottom=caption_plan.get("crop_bottom",0),
-            band_top=caption_plan.get("band_top",6),band_bottom=caption_plan.get("band_bottom",10))
-        current = json.loads(repo.get(job_id)["config_json"])
-        repo.update(job_id, "running", stage="region_subtitles", progress=None)
-        result = run_region_subtitles(repo, workspace, job_id, current, token, limits, progress)
-        report["preview_path"] = str(result)
-        atomic_json(report_path, report)
-        from storage.output_paths import output_directory
-        atomic_json(output_directory(config,"audio")/f"{job_id}.timeline.json", report)
-    return result
+    return finish_timeline(repo, workspace, job_id, config, token, limits, progress, rows, source, validate_settings(config["tts"]), mix, report, aligned, report["segments"], background)

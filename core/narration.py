@@ -1,11 +1,11 @@
-"""AI33 speech cache plus legacy continuous narration and timeline dispatch."""
+"""AI33 speech cache and SRT narration dispatch."""
 import json
 import math
 import os
 import time
 from pathlib import Path
 
-from core.pipeline import config_hash, copy_atomic
+from core.pipeline import config_hash
 from core.segments import validate_segments
 from core.media import check_space
 from providers.ai33 import AI33, audio_url, task_id, status_summary
@@ -13,7 +13,6 @@ from storage.narration_settings import validate_settings
 from storage.repository import now
 from utils.common import StudioError, atomic_json, sha256
 from workers.process import run_process
-from storage.output_paths import output_directory
 
 
 def uncertain_translation_rows(rows):
@@ -21,24 +20,40 @@ def uncertain_translation_rows(rows):
             for marker in ("[không rõ lời gốc]","[unclear source]"))]
 
 
+def untranslated_translation_rows(rows, target="vi", glossary=None):
+    from core.translation import is_untranslated
+    return [i for i, row in enumerate(rows)
+            if is_untranslated(row.get("source_text", ""), row.get("translated_text", ""), target, glossary)]
+
+
 def translation_input(repo, workspace, job_id):
     path = workspace.owned(job_id) / "translation.json"
     artifact = repo.artifact(job_id, "translation")
     if not artifact or not path.is_file() or Path(artifact["path"]).resolve() != path.resolve() or sha256(path) != artifact["content_hash"]:
         raise StudioError("tts_translation", "Cần bản dịch hoàn chỉnh đã lưu và còn hợp lệ trước khi tạo giọng.")
-    rows = validate_segments(json.loads(path.read_text(encoding="utf-8"))["segments"])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rows = validate_segments(data["segments"])
     if not rows or any(not row["translated_text"].strip() for row in rows):
         raise StudioError("tts_translation", "Cần điền đủ bản dịch trước khi tạo giọng; không đọc phần dịch thiếu.")
     text = "\n\n".join(row["translated_text"].strip() for row in rows)
+    cfg_tr = json.loads(repo.get(job_id)["config_json"]).get("translation") or {}
+    target = data.get("target_language") or cfg_tr.get("target", "vi")
+    glossary = cfg_tr.get("glossary")
     uncertain = uncertain_translation_rows(rows)
-    if uncertain:
-        row = rows[uncertain[0]]
+    untranslated = untranslated_translation_rows(rows, target, glossary)
+    issues = sorted(set(uncertain) | set(untranslated))
+    if issues:
+        row = rows[issues[0]]
         minutes, rest = divmod(row["start_ms"],60000)
         seconds, millis = divmod(rest,1000)
+        detail = (f"Còn {len(untranslated)} đoạn còn chữ gốc chưa được dịch và {len(uncertain)} đoạn chưa rõ lời gốc."
+                  if untranslated and uncertain else
+                  f"Còn {len(untranslated)} đoạn bản dịch còn chữ gốc chưa được dịch sang ngôn ngữ đích."
+                  if untranslated else
+                  f"Còn {len(uncertain)} đoạn bản dịch cần đối chiếu lời gốc.")
         error = StudioError("translation_uncertain",
-            f"Còn {len(uncertain)} đoạn bản dịch cần đối chiếu lời gốc. Đoạn đầu: {row['id']} · {minutes:02}:{seconds:02}.{millis:03}.\n"
-            "Dấu [không rõ lời gốc] do bước dịch tạo ra khi chưa xác định được nghĩa từ lời nhận diện. Chạy lại cùng model có thể vẫn nghe sai.\n"
-            "Đối chiếu video và sửa ô Bản dịch rồi lưu. Hoặc mở Thao tác khác → Nhận diện lại lời gốc, sau đó dịch; nếu lời gốc đã đúng, chọn Dịch lại toàn bộ lời thoại.")
+            f"{detail} Đoạn đầu: {row['id']} · {minutes:02}:{seconds:02}.{millis:03}.\n"
+            "Đối chiếu video và sửa ô Bản dịch rồi lưu, hoặc bấm Tiếp tục để hệ thống tự dịch lại phần còn thiếu.")
         error.job_id = job_id
         raise error
     if len(text) > 1_000_000:
@@ -46,7 +61,7 @@ def translation_input(repo, workspace, job_id):
     return path, text
 
 
-def prepare_narration(repo, workspace, job_id, settings, *, timeline=True, mix=None, input_format="srt"):
+def prepare_narration(repo, workspace, job_id, settings, *, mix=None):
     settings = validate_settings(settings)
     from storage.narration_settings import validate_mix
     mix = validate_mix(mix or {})
@@ -54,14 +69,13 @@ def prepare_narration(repo, workspace, job_id, settings, *, timeline=True, mix=N
     if job["mode"] != "translate" or job["status"] not in ("completed", "awaiting_review", "failed", "cancelled", "interrupted"):
         raise StudioError("tts_state", "Dừng task và lưu bản dịch hoàn chỉnh trước khi tạo giọng.")
     path, _ = translation_input(repo, workspace, job_id)
-    if timeline and input_format == "srt":
-        from core.srt import build_srt
-        build_srt(json.loads(path.read_text(encoding="utf-8"))["segments"])
-        settings["speed"] = 1.0
+    from core.srt import build_srt
+    build_srt(json.loads(path.read_text(encoding="utf-8"))["segments"])
+    settings["speed"] = 1.0
     with repo.db:
         config = json.loads(job["config_json"])
         config["external_narration_active"] = False
-        config.update(next_action="tts", tts_remix_only=False, tts=settings, tts_mix=mix, tts_consent=True, narration_translation_hash=sha256(path), tts_mode=("srt" if input_format == "srt" else "timeline") if timeline else "continuous")
+        config.update(next_action="tts", tts_remix_only=False, tts=settings, tts_mix=mix, tts_consent=True, narration_translation_hash=sha256(path), tts_mode="srt")
         repo.db.execute("UPDATE jobs SET config_json=?, status='queued', stage='tts', progress=NULL, error_code=NULL, error_message=NULL, updated_at=? WHERE id=?",
                         (json.dumps(config), now(), job_id))
         repo.db.execute("DELETE FROM archived_jobs WHERE job_id=?", (job_id,))
@@ -82,64 +96,32 @@ def recover_remote_id(repo, workspace, job_id, remote_id):
     if config.get("next_action") != "tts":
         raise StudioError("tts_state", "Task này chưa được yêu cầu tạo giọng.")
     text = active_speech_text(repo, workspace, job_id)
-    _, checkpoint = cache_paths(workspace.owned(job_id), text, validate_settings(config["tts"]), input_format="srt" if config.get("tts_mode") == "srt" else "text")
+    _, checkpoint = cache_paths(workspace.owned(job_id), text, validate_settings(config["tts"]), input_format="srt")
     atomic_json(checkpoint, {"state": "accepted", "task_id": task_id(remote_id.strip())})
+
+
+def _require_srt_mode(config):
+    if config.get("tts_mode", "srt") != "srt":
+        raise StudioError("tts_mode_legacy", "Task dùng kiểu thuyết minh cũ không còn hỗ trợ. Bấm Tạo giọng để tạo lại theo SRT.")
 
 
 def active_speech_text(repo, workspace, job_id):
     config = json.loads(repo.get(job_id)["config_json"])
-    path, text = translation_input(repo, workspace, job_id)
-    if config.get("tts_mode") == "srt":
-        if sha256(path) != config.get("narration_translation_hash"):
-            raise StudioError("tts_translation", "Bản dịch đã đổi; không khôi phục mã AI33 của SRT cũ.")
-        from core.srt import build_srt
-        return build_srt(json.loads(path.read_text(encoding="utf-8"))["segments"])
-    if config.get("tts_mode") == "timeline":
-        report = json.loads((workspace.owned(job_id) / "narration-timeline.json").read_text(encoding="utf-8"))
-        if report.get("input_hash") != sha256(path):
-            raise StudioError("tts_translation", "Timeline đã đổi; không gắn mã AI33 vào đoạn khác.")
-        rows = json.loads(path.read_text(encoding="utf-8"))["segments"]
-        row = next((r for r in rows if r["id"] == report.get("current_segment")), None)
-        if not row:
-            raise StudioError("tts_state", "Chưa có đoạn đang chờ AI33 để khôi phục.")
-        text = row["translated_text"].strip()
-    return text
+    _require_srt_mode(config)
+    path, _ = translation_input(repo, workspace, job_id)
+    if sha256(path) != config.get("narration_translation_hash"):
+        raise StudioError("tts_translation", "Bản dịch đã đổi; không khôi phục mã AI33 của SRT cũ.")
+    from core.srt import build_srt
+    return build_srt(json.loads(path.read_text(encoding="utf-8"))["segments"])
 
 
 def run_narration(repo, workspace, job_id, config, token, limits, progress, *, client=None, poll_interval=3):
     if config.get("tts_remix_only"):
         from core.remix import run_remix
         return run_remix(repo, workspace, job_id, config, token, limits, progress)
-    if config.get("tts_mode") == "srt":
-        from core.srt_narration import run_srt
-        return run_srt(repo, workspace, job_id, config, token, limits, progress, client=client, poll_interval=poll_interval)
-    if config.get("tts_mode") == "timeline":
-        from core.timeline_narration import run_timeline
-        return run_timeline(repo, workspace, job_id, config, token, limits, progress, client=client, poll_interval=poll_interval)
-    if not config.get("tts_consent"):
-        raise StudioError("tts_consent", "Cần xác nhận gửi bản dịch tới AI33 và chi phí trước khi tạo giọng.")
-    from utils.dependencies import require_media_tools
-    require_media_tools()  # Check local tools before any paid submission.
-    settings = validate_settings(config["tts"])
-    path, text = translation_input(repo, workspace, job_id)
-    input_hash = sha256(path, token)
-    if input_hash != config.get("narration_translation_hash"):
-        raise StudioError("tts_translation", "Bản dịch đã thay đổi sau khi yêu cầu tạo giọng; cần xác nhận lại.")
-    repo.update(job_id, stage="tts", progress=None)
-    wav, checkpoint = speech_audio(workspace.owned(job_id), text, settings, token, limits, progress, client=client, poll_interval=poll_interval)
-    output = output_directory(config,"audio")
-    destination = output / f"{job_id}.narration.wav"
-    copy_atomic(wav, destination, token, limits, progress)
-    if sha256(destination, token) != checkpoint["wav_hash"]:
-        raise StudioError("integrity_failed", "Hash file thuyết minh xuất không khớp.")
-    duration = audio_duration(destination, token, limits)
-    report = {"provider": "ai33", "voice_id": settings["voice_id"], "speed": settings["speed"], "duration": duration,
-              "synchronized_to_video": False, "warnings": ["Giọng đọc liên tục theo kịch bản; chưa đồng bộ timestamp hoặc ghép vào video."]}
-    atomic_json(output / f"{job_id}.narration.json", report)
-    repo.save_artifact(job_id, "tts", wav, input_hash, config_hash(settings), checkpoint["wav_hash"])
-    repo.update(job_id, "completed", stage="completed", progress=1.0, output_path=str(destination))
-    progress({"stage": "completed", "message": "Đã xuất WAV thuyết minh AI33."})
-    return destination
+    _require_srt_mode(config)
+    from core.srt_narration import run_srt
+    return run_srt(repo, workspace, job_id, config, token, limits, progress, client=client, poll_interval=poll_interval)
 
 
 def speech_audio(directory, text, settings, token, limits, progress, *, client=None, poll_interval=3, input_format="text"):
@@ -205,8 +187,9 @@ def speech_audio(directory, text, settings, token, limits, progress, *, client=N
         check_space(folder, limits, needed)
         temporary = folder / "narration.part.wav"
         try:
+            # Plain resample only: the mix stage applies measured two-pass loudness normalization.
             run_process(["ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i", str(raw),
-                         "-vn", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", "-fs", str(limits.max_bytes + 1), str(temporary)], token, timeout=limits.timeout)
+                         "-vn", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", "-fs", str(limits.max_bytes + 1), str(temporary)], token, timeout=limits.timeout)
             converted_duration = audio_duration(temporary, token, limits)
             if temporary.stat().st_size > limits.max_bytes:
                 raise StudioError("size_limit", "WAV thuyết minh vượt giới hạn dung lượng.")
@@ -218,6 +201,8 @@ def speech_audio(directory, text, settings, token, limits, progress, *, client=N
             temporary.unlink(missing_ok=True)
         checkpoint.update(state="complete", wav_hash=sha256(wav, token))
         atomic_json(checkpoint_path, checkpoint)
+        # Decoded WAV is verified and cached; the raw provider download is redundant.
+        raw.unlink(missing_ok=True)
     return wav, checkpoint
 
 

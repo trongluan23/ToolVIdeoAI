@@ -1,4 +1,4 @@
-"""Timestamp-aligned narration with strict overflow checks and a local preview."""
+"""Shared timeline helpers: source lookup, slot plan, preview mux and publishing."""
 import json
 import math
 import os
@@ -13,10 +13,8 @@ from storage.narration_settings import validate_settings
 from storage.narration_settings import validate_mix
 from utils.common import StudioError, atomic_json, sha256
 from workers.process import run_process
-from providers.speech import SpeechProvider
 
 RATE = 48000
-MAX_TEMPO = 1.5
 
 
 class LazyAI33:
@@ -73,73 +71,6 @@ def frame_count(path):
         return stream.getnframes()
 
 
-def fit_segment(source, budget, folder, token, limits):
-    frames = frame_count(source)
-    if frames <= budget:
-        return source, frames, 1.0
-    ratio = frames / budget
-    if ratio > MAX_TEMPO:
-        raise StudioError("timeline_overflow", "Giọng đọc vượt khoảng thời gian cho phép dù tăng tốc tối đa 1.5×; cần rút gọn bản dịch.")
-    tempo = min(MAX_TEMPO, ratio * 1.01)
-    target = folder / "fitted.wav"
-    temporary = folder / "fitted.part.wav"
-    for _ in range(3):
-        token.check()
-        try:
-            run_process(["ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i", str(source),
-                         "-af", f"atempo={tempo:.8f}", "-ar", str(RATE), "-ac", "1", "-c:a", "pcm_s16le",
-                         "-fs", str(limits.max_bytes + 1), str(temporary)], token, timeout=limits.timeout)
-            fitted = frame_count(temporary)
-            if temporary.stat().st_size > limits.max_bytes:
-                raise StudioError("size_limit", "Audio căn thời gian vượt giới hạn dung lượng.")
-            if 0 < fitted <= budget:
-                os.replace(temporary, target)
-                return target, fitted, tempo
-            if tempo >= MAX_TEMPO:
-                break
-            tempo = min(MAX_TEMPO, tempo * max(1.01, fitted / budget * 1.01))
-        finally:
-            temporary.unlink(missing_ok=True)
-    raise StudioError("timeline_overflow", "Không thể căn đoạn trong giới hạn tốc độ; giữ audio đầy đủ và yêu cầu rút gọn bản dịch.")
-
-
-def write_timeline(clips, destination, total_samples, token, limits):
-    needed = total_samples * 2 + 65536
-    if needed > limits.max_bytes:
-        raise StudioError("size_limit", "WAV timeline vượt giới hạn dung lượng.")
-    check_space(destination.parent, limits, needed)
-    temporary = destination.with_suffix(".part.wav")
-    cursor = 0
-    def silence(stream, count):
-        while count:
-            token.check()
-            chunk = min(count, RATE)
-            stream.writeframesraw(b"\0" * (chunk * 2))
-            count -= chunk
-    try:
-        with wave.open(str(temporary), "wb") as target:
-            target.setnchannels(1)
-            target.setsampwidth(2)
-            target.setframerate(RATE)
-            for clip in clips:
-                token.check()
-                if clip["start_sample"] < cursor:
-                    raise StudioError("timeline_overlap", "Audio chồng lấn; không ghép hoặc cắt lời âm thầm.")
-                silence(target, clip["start_sample"] - cursor)
-                with wave.open(str(clip["audio_path"]), "rb") as source:
-                    while data := source.readframes(RATE):
-                        token.check()
-                        target.writeframesraw(data)
-                cursor = clip["start_sample"] + clip["frames"]
-            if cursor > total_samples:
-                raise StudioError("timeline_overflow", "Audio vượt cuối video; không cắt lời.")
-            silence(target, total_samples - cursor)
-        token.check()
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def make_preview(source, audio, destination, token, limits):
     temporary = destination.with_suffix(".part.mkv")
     check_space(destination.parent, limits, source.stat().st_size + audio.stat().st_size + 65536)
@@ -148,7 +79,7 @@ def make_preview(source, audio, destination, token, limits):
         # Original speech is excluded, avoiding two narrators playing together.
         run_process(["ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i", str(source),
                      "-protocol_whitelist", "file,pipe", "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
-                     "-map_metadata", "0", "-c:v", "copy", "-c:a", "pcm_s16le", "-fs", str(limits.max_bytes + 1), str(temporary)], token, timeout=limits.timeout)
+                     "-map_metadata", "0", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "1", "-fs", str(limits.max_bytes + 1), str(temporary)], token, timeout=limits.timeout)
         original, revised = probe(source, token), probe(temporary, token)
         first = next(s for s in original["streams"] if s.get("codec_type") == "video")
         second = next(s for s in revised["streams"] if s.get("codec_type") == "video")
@@ -164,64 +95,16 @@ def make_preview(source, audio, destination, token, limits):
         temporary.unlink(missing_ok=True)
 
 
-def run_timeline(repo, workspace, job_id, config, token, limits, progress, *, client: SpeechProvider | None = None, poll_interval=3):
-    from utils.dependencies import require_media_tools
-    require_media_tools()
-    if not config.get("tts_consent"):
-        raise StudioError("tts_consent", "Cần xác nhận chi phí tạo giọng theo từng đoạn trước khi chạy.")
-    path, _ = translation_input(repo, workspace, job_id)
-    digest = sha256(path, token)
-    if digest != config.get("narration_translation_hash"):
-        raise StudioError("tts_translation", "Bản dịch đã đổi sau khi yêu cầu; cần xác nhận lại.")
-    rows = validate_segments(json.loads(path.read_text(encoding="utf-8"))["segments"])
-    settings = validate_settings(config["tts"])
-    source = source_video(repo, workspace, job_id, token)
-    source_info = probe(source, token)
-    duration = float(source_info["format"]["duration"])
-    if not math.isfinite(duration) or duration > limits.max_duration:
-        raise StudioError("duration_limit", "Video nguồn vượt giới hạn thời lượng.")
-    plan, total_samples = timeline_plan(rows, duration)
-    mix = validate_mix(config.get("tts_mix", {}))
-    from core.background import ensure_background
-    from core.audio_mix import mix_audio
-    background, background_warnings = ensure_background(repo, workspace, job_id, source, mix, token, limits, progress)
-    directory = workspace.owned(job_id)
-    folder = directory / "timeline-narration"
-    folder.mkdir(parents=True, exist_ok=True)
-    report_path = directory / "narration-timeline.json"
-    report = {"input_hash": digest, "source_hash": sha256(source, token), "settings": settings, "segments": [],
-              "synchronized_to_video": False, "max_tempo": MAX_TEMPO, "warnings": background_warnings}
-    if client is None:
-        client = LazyAI33()
-    repo.update(job_id, stage="tts", progress=None)
-    clips = []
-    for i, (row, slot) in enumerate(zip(rows, plan)):
-        token.check()
-        report["current_segment"] = row["id"]
-        atomic_json(report_path, report)
-        progress({"stage": "tts", "completed_segments": i, "total_segments": len(rows)})
-        raw, checkpoint = speech_audio(directory, row["translated_text"].strip(), settings, token, limits,
-                                       lambda event: progress({**event, "completed_segments": i, "total_segments": len(rows)}),
-                                       client=client, poll_interval=poll_interval)
-        fitted_folder = folder / config_hash({"audio_hash": checkpoint["wav_hash"], "budget": slot["budget_samples"], "max_tempo": MAX_TEMPO})
-        fitted_folder.mkdir(parents=True, exist_ok=True)
-        try:
-            fitted, frames, tempo = fit_segment(raw, slot["budget_samples"], fitted_folder, token, limits)
-        except StudioError as exc:
-            if exc.code != "timeline_overflow":
-                raise
-            report["warnings"].append({"id": row["id"], "start_ms": row["start_ms"], "code": exc.code,
-                                       "speech_ms": frame_count(raw) / 48, "available_ms": slot["budget_samples"] / 48})
-            atomic_json(report_path, report)
-            raise StudioError("timeline_overflow", f"Đoạn {row['id']} ({row['start_ms']} ms) đọc quá dài. Rút gọn bản dịch rồi tạo lại; các đoạn đã tạo được giữ trong cache, chưa xuất bản sửa bị tràn.") from None
-        clip = {**slot, "audio_path": str(fitted), "frames": frames, "tempo": tempo,
-                "actual_end_ms": row["start_ms"] + frames / 48}
-        clips.append(clip)
-        report["segments"].append(clip)
-        atomic_json(report_path, report)
-    aligned = folder / "timeline.wav"
-    write_timeline(clips, aligned, total_samples, token, limits)
-    return finish_timeline(repo, workspace, job_id, config, token, limits, progress, rows, source, settings, mix, report, aligned, clips, background)
+def _publish(source, destination, token, limits, progress):
+    """Move within a volume (no extra write/read); fall back to a hashed atomic copy."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(source, destination)
+        return sha256(destination, token)
+    except OSError:
+        digest = copy_atomic(source, destination, token, limits, progress)
+        source.unlink(missing_ok=True)
+        return digest
 
 
 def finish_timeline(repo, workspace, job_id, config, token, limits, progress, rows, source, settings, mix, report, aligned, clips, background):
@@ -246,12 +129,18 @@ def finish_timeline(repo, workspace, job_id, config, token, limits, progress, ro
         raise StudioError("tts_translation", "Bản dịch đã thay đổi khi tạo giọng; không gắn bản sửa cũ.")
     from storage.output_paths import output_directory
     output = output_directory(config,"audio")
-    destination = output / f"{job_id}.timeline.wav"
     preview_output = output_directory(config,"previews") / f"{job_id}.preview.mkv"
     dubbed_output = output / f"{job_id}.dubbed_audio.wav"
-    copy_atomic(aligned, destination, token, limits, progress)
-    copy_atomic(mixed, dubbed_output, token, limits, progress)
-    copy_atomic(preview, preview_output, token, limits, progress)
+    # The aligned voice stays in the workspace as the `tts` artifact; no duplicate copy in output.
+    (output / f"{job_id}.timeline.wav").unlink(missing_ok=True)
+    hashes = {dubbed_output: _publish(mixed, dubbed_output, token, limits, progress),
+              preview_output: _publish(preview, preview_output, token, limits, progress)}
+    import shutil
+    mix_root = workspace.owned(job_id) / "mix"
+    if mix_root.is_dir():
+        for old_mix in mix_root.iterdir():
+            if old_mix.is_dir():
+                shutil.rmtree(old_mix, ignore_errors=True)
     report.update(synchronized_to_video=True, current_segment=None, duration_samples=total_samples,
                   sample_rate=RATE, original_audio_in_preview=bool(background) and mix.get("source") == "original", preview_path=str(preview_output),
                   audio_qa=mix_qa, mix_settings={k: mix[k] for k in ("enabled", "source", "gain", "ducking", "ducking_strength", "device")}, dubbed_audio_path=str(dubbed_output))
@@ -264,7 +153,24 @@ def finish_timeline(repo, workspace, job_id, config, token, limits, progress, ro
     with repo.db:
         repo.db.execute("DELETE FROM artifacts WHERE job_id=? AND stage='render'", (job_id,))
         for stage, file, setting_hash in (("tts", aligned, config_hash(settings)), ("dubbed_audio", dubbed_output, config_hash(mix_qa["input_hashes"])), ("preview", preview_output, config_hash({"source_hash": report["source_hash"], "tts": settings, "mix": mix_qa["input_hashes"]}))):
-            repo.db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)", (job_id, stage, str(file), digest, setting_hash, sha256(file, token)))
+            repo.db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)", (job_id, stage, str(file), digest, setting_hash, hashes.get(file) or sha256(file, token)))
         repo.db.execute("UPDATE jobs SET status='completed', stage='completed', progress=1.0, output_path=?, updated_at=? WHERE id=?", (str(preview_output), now(), job_id))
+    from core.region_subtitles import has_active_visuals, reapply_visuals
+    auto = config.get("automatic") or {}
+    auto_will_sub = bool(auto.get("enabled") and auto.get("phase") == "narration" and auto.get("subtitles") != "off")
+    will_reapply = has_active_visuals(repo, job_id, config) and not auto_will_sub
+    if not will_reapply:
+        from storage.cleanup import prune_job_previews
+        prune_job_previews(repo, workspace, job_id, keep=preview_output)
+        progress({"stage": "completed", "message": "Đã gắn thuyết minh theo timeline vào Bản sửa."})
+        return preview_output
+    updated = reapply_visuals(repo, workspace, job_id, config, token, limits, progress)
+    if updated:
+        report["preview_path"] = str(updated)
+        atomic_json(report_path, report)
+        atomic_json(output / f"{job_id}.timeline.json", report)
+        return updated
+    from storage.cleanup import prune_job_previews
+    prune_job_previews(repo, workspace, job_id, keep=preview_output)
     progress({"stage": "completed", "message": "Đã gắn thuyết minh theo timeline vào Bản sửa."})
     return preview_output

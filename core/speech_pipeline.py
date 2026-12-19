@@ -39,7 +39,7 @@ def speech_worker(config, directory, token, limits, progress):
         try:
             run_process([sys.executable, "-m", "workers.speech", str(request)], token,
                         timeout=limits.timeout, stdout=writer, stderr=subprocess.DEVNULL,
-                        activity=(lambda: last_activity["at"]) if (config["action"] == "translate" or config.get("stt",{}).get("ocr")) else None)
+                        activity=(lambda: last_activity["at"]) if (config["action"] in ("translate", "repair_translate") or config.get("stt",{}).get("ocr")) else None)
         except StudioError as exc:
             if exc.code == "process_failed" and error.exists():
                 details = json.loads(error.read_text(encoding="utf-8"))
@@ -76,9 +76,16 @@ def run_speech(repo, workspaces, job_id, source, config, token, limits, progress
         token.check()
         repo.save_artifact(job_id, name, path, input_digest, digest, sha256(path, token))
         return path
-    original = stage("original_audio", sha256(source, token), {"pcm": "s16le"},
-                     lambda path: extract_audio(source, path, token, limits))
-    stt_source = original
+    source_digest = sha256(source, token)
+    previous = repo.artifact(job_id, "original_audio")
+    # The 48 kHz stereo WAV (~600 MB/h) is only needed as Demucs input. Without separation,
+    # STT reads the source directly. Older jobs keep their original path so caches stay valid.
+    legacy = bool(previous and previous["input_hash"] == source_digest and (directory / "original_audio.wav").is_file())
+    stt_source = source
+    if config.get("separate_vocals") or legacy:
+        original = stage("original_audio", source_digest, {"pcm": "s16le"},
+                         lambda path: extract_audio(source, path, token, limits))
+        stt_source = original
     separation_warnings = []
     if config.get("separate_vocals"):
         if not stt.get("allow_model_download"):
@@ -118,10 +125,11 @@ def run_speech(repo, workspaces, job_id, source, config, token, limits, progress
     if config.get("rerecognize"):
         with repo.db:
             repo.db.execute("DELETE FROM artifacts WHERE job_id=? AND stage IN ('translation','tts','subtitles','render','preview','dubbed_audio','narration_srt')",(job_id,))
-    return finish_transcript(repo, directory, job_id, transcript, config, token, limits, progress)
+    return finish_transcript(repo, workspaces, job_id, transcript, config, token, limits, progress)
 
 
-def finish_transcript(repo, directory, job_id, transcript, config, token, limits, progress):
+def finish_transcript(repo, workspaces, job_id, transcript, config, token, limits, progress):
+    directory = workspaces.owned(job_id)
     mode = config["mode"]
     translation = config.get("translation", {})
     data = json.loads(transcript.read_text(encoding="utf-8"))
@@ -157,6 +165,13 @@ def finish_transcript(repo, directory, job_id, transcript, config, token, limits
             translate(final)
             token.check()
             repo.save_artifact(job_id, "translation", final, input_digest, digest, sha256(final, token))
+            from core.narration import uncertain_translation_rows, untranslated_translation_rows
+            tr_saved = json.loads(final.read_text(encoding="utf-8"))
+            tr_segs = tr_saved.get("segments", [])
+            tr_target = tr_saved.get("target_language") or translation.get("target", "vi")
+            if uncertain_translation_rows(tr_segs) or untranslated_translation_rows(tr_segs, tr_target, translation.get("glossary")):
+                from core.auto_repair import repair_uncertain_segments
+                repair_uncertain_segments(repo, workspaces, job_id, token, progress)
     output_dir = output_directory(config,"transcripts")
     for file in (transcript, final):
         atomic_json(output_dir / f"{job_id}.{file.name}", json.loads(file.read_text(encoding="utf-8")))
@@ -188,7 +203,7 @@ def translate_current(repo, workspaces, job_id, config, token, limits, progress)
     if (not artifact or not transcript.is_file() or Path(artifact["path"]).resolve() != transcript.resolve()
             or sha256(transcript, token) != config.get("transcript_hash") or artifact["content_hash"] != config.get("transcript_hash")):
         raise StudioError("transcript_changed", "Lời thoại đã thay đổi; không tự chạy nhận diện lại.")
-    return finish_transcript(repo, directory, job_id, transcript, config, token, limits, progress)
+    return finish_transcript(repo, workspaces, job_id, transcript, config, token, limits, progress)
 
 
 def translate_existing(repo, workspaces, job_id, config, token, limits, progress):
@@ -209,7 +224,7 @@ def translate_existing(repo, workspaces, job_id, config, token, limits, progress
     transcript = directory / "transcript.json"
     atomic_json(transcript, data)
     repo.save_artifact(job_id, "transcript", transcript, expected, config_hash({"parent": parent_id}), sha256(transcript, token))
-    return finish_transcript(repo, directory, job_id, transcript, config, token, limits, progress)
+    return finish_transcript(repo, workspaces, job_id, transcript, config, token, limits, progress)
 
 
 def save_review(repo, workspaces, job_id, rows, *, approve=False):

@@ -665,3 +665,410 @@ Người dùng yêu cầu triển khai đồng thời Sprint 2 và giao diện, 
   - `pytest -q -p no:cacheprovider tests/test_youtube_seo.py`: **6 passed in 2.24s** (adapter OpenAI/Gemini mock, validation Long/Shorts, CLI consent guard, hộp thoại `YouTubeSeoDialog`).
   - `pytest -q -p no:cacheprovider tests/test_youtube_seo.py tests/test_cli.py tests/test_gui.py tests/test_timeline_ui.py` (ngoài sandbox Windows): **61 passed in 12.44s**.
   - Chưa gọi live API dịch/SEO phát sinh phí trong lượt kiểm thử này.
+
+## Kiểm tra tăng tốc GPU RTX 4050 (CUDA STT + NVENC dự phòng CPU) — 2026-12-10
+
+- Kiểm tra phần cứng thực tế trên máy Windows 11 (NVIDIA GeForce RTX 4050 Laptop GPU 6141 MiB, driver `573.22`, FFmpeg `8.1.2`, CTranslate2 `4.9.1`):
+  - **STT CUDA (`faster-whisper-large-v3-turbo`)**: sẵn sàng hoạt động ngay (`ctranslate2.get_cuda_device_count() == 1`). Đo thực tế trên mẫu audio tổng hợp 15 giây (ngôn ngữ `zh`, `word_timestamps=True`, `vad_filter=False`):
+    - `cpu/int8`: nạp `7.23s`, nhận diện `21.12s`.
+    - `cuda/float16`: nạp `2.26s`, nhận diện `2.40s` (~8.8× nhanh hơn CPU).
+    - `cuda/int8_float16`: nạp `8.22s`, nhận diện `0.53s` (~39.8× nhanh hơn CPU).
+  - **FFmpeg Hardware Encode**:
+    - `h264_nvenc` hiện bị từ chối bởi driver `573.22` (NVENC API 13.0) vì FFmpeg `8.1.2` yêu cầu NVENC API 13.1 (`driver NVIDIA >= 610.00`).
+    - Đo thực tế 10 giây `testsrc2` 1080p 30fps: `h264_qsv -preset medium` đạt `66 fps` (`4.52s`), chậm hơn `libx264 -preset medium` trên CPU máy này (`116 fps`, `2.58s`) nên không ép dùng QSV thay cho `libx264`.
+- Thay đổi mã nguồn (lưu cục bộ, chưa push):
+  - Tạo `core/video_encoder.py`: tự dò `h264_nvenc` bằng 1 khung hình thực, tự chuyển sang `h264_nvenc` (`-preset p4 -rc vbr -cq 20`) khi driver hỗ trợ và tự lùi về CPU `libx264` (`-preset medium -crf 18`) nếu NVENC không sẵn sàng hoặc lỗi khi chạy.
+  - Tích hợp `run_with_encoder_fallback` vào `core/region_subtitles.py` và `core/video_export.py` (ghi `video_encoder` vào báo cáo).
+  - Cải thiện chọn thiết bị STT trong `workers/speech.py`: chế độ `auto` kiểm tra `ctranslate2.get_cuda_device_count()`, ưu tiên `cuda` (`float16` → `int8_float16`) và lùi sạch về `cpu/int8` khi không có GPU mà không phát cảnh báo giả.
+  - Bổ sung mục `gpu_acceleration` vào `utils/dependencies.py` (`main.py doctor`) để hiển thị trạng thái CUDA và yêu cầu driver NVENC.
+  - Đổi `stt.device` trong `.studio/settings.json` từ `cpu` sang `auto` để dùng ngay RTX 4050 CUDA khi nhận diện.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `python main.py doctor`: báo đúng `stt_cuda_ready: true`, `nvenc_available: false` kèm hướng dẫn cần driver NVIDIA `>= 610.00`.
+  - `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_video_export.py tests/test_region_subtitles.py tests/test_speech.py`: **40 passed in 39.93s**.
+
+## Nâng cấp giao diện sang chủ đề sáng tươi mới — 2026-12-10
+
+- Chuyển toàn bộ giao diện PySide6 sang tông sáng tươi mới, hiện đại (lưu cục bộ, chưa push):
+  - `app/desktop.py`: nền tổng thể xanh nhạt dịu mắt (`#f1f5fb`), các khung làm việc trắng sạch (`#ffffff`, viền `#dce5f2`), thẻ nổi bật xanh trời (`#eff6ff` → `#ecfeff`), nút chính xanh dương-lam gradient (`#2563eb` → `#0284c7`), giữ khung phát video nền tối (`#0f172a`) để nổi hình ảnh; cập nhật màu chữ cảnh báo dịch gần nghĩa sang hổ phách dễ đọc trên nền trắng (`#b45309` nền `#fffbeb`) và cải thiện độ tương phản nút vô hiệu hóa sau khi xem ảnh thực tế.
+  - `app/views.py`: cập nhật `TaskRowDelegate` (thẻ chọn xanh nhạt `#eff6ff` viền `#60a5fa`, thanh nhấn `#2563eb`, chấm trạng thái xanh ngọc/xanh dương/hổ phách/đỏ san hô).
+  - `app/timeline.py`: đồng bộ Timeline sáng hoàn chỉnh với thước đo sáng, clip màu tươi rõ rệt (`V1` `#3b82f6`, `S1` `#8b5cf6`, `A1` `#14b8a6`), kim phát cam nổi bật (`#f97316`).
+  - `tests/test_gui.py`: cập nhật kiểm tra mã màu chữ dịch gần nghĩa `#b45309`.
+- Kiểm thử & kiểm tra trực quan:
+  - `python scripts/gui_smoke.py`: đạt, đã mở xem trực tiếp 4 ảnh (`workbench-revised.png`, `editor-timeline.png`, `settings.png`, `caption-options.png`) để kiểm tra độ tương phản và bố cục.
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_gui.py tests/test_timeline_ui.py tests/test_youtube_seo.py`: **58 passed in 23.53s**.
+
+## Tinh chỉnh UX/UI theo phong cách phần mềm biên tập video (NLE) — 2026-12-10
+
+- Rút gọn thành phần thừa và bố trí lại theo chuẩn phần mềm edit video (lưu cục bộ, chưa push):
+  - **Thanh trên gọn hơn** (`app/workbench.py`): rút gọn nhãn nút (`+ Thêm`, `URL`, `Bố cục`, `SEO YouTube`, `Xuất video…`), thu hẹp lề ngoài để nhường diện tích cho khung xem video (`[220, 860, 320]`).
+  - **Thư viện video gọn** (`app/views.py`): gộp tiêu đề `Thư viện`, số đếm và bộ lọc `Tất cả ▾` lên cùng 1 hàng, thu gọn dòng task còn `48px` và ẩn ngăn `Thông tin video` mặc định (chỉ mở khi chọn `… → Chi tiết`).
+  - **Khung xem & điều khiển phát kiểu NLE** (`app/desktop.py`): đặt thanh tua toàn chiều rộng ngay dưới màn hình video, cụm điều khiển căn giữa (`-5s`, `▶ Phát`, `■`, `+5s`) cùng đồng hồ timecode bên trái.
+  - **Cột công cụ & Cài đặt tinh gọn** (`app/workbench.py`, `app/views.py`): gộp `CÔNG ĐOẠN` và badge trạng thái trên cùng 1 hàng (toàn bộ cột Xử lý vừa gọn trên màn hình không cần cuộn), loại bỏ các đoạn mô tả dài lặp lại trong Cài đặt (chuyển sang tooltip) và dùng nút `Lưu cài đặt` toàn chiều rộng.
+  - **Khu vực Lời thoại & Timeline rộng hơn** (`app/views.py`, `app/timeline.py`): gộp nút `Lưu` và `Duyệt` lên thanh công cụ trên cùng của bảng Lời thoại (bỏ hẳn thanh chân bảng thừa), thu gọn hàng lời thoại còn `40px` và chiều cao track Timeline còn `42px`.
+- Kiểm thử & xác minh trực quan:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `python scripts/gui_smoke.py`: đạt, đã mở kiểm tra trực tiếp `workbench-revised.png`, `editor-timeline.png`, `settings.png`.
+  - `pytest -q -p no:cacheprovider tests/test_gui.py tests/test_timeline_ui.py tests/test_youtube_seo.py`: **58 passed in 11.86s**.
+
+## Chức năng kéo tạo vùng chèn tagname kênh — 2026-12-11
+
+- Xây dựng tính năng chèn tagname/watermark kênh bằng thao tác kéo chọn vùng trực tiếp trên khung xem video (lưu cục bộ, chưa push):
+  - `core/channel_tag.py` (độc lập Qt): kiểm tra vùng tối thiểu (`4% × 3%`), 4 kiểu nền (`pill` nền tối bo góc, `none` chữ viền không nền, `blur` làm mờ logo/nền cũ + chữ, `black` phủ đen + chữ), độ đậm `20–100%`, cỡ chữ `16–96` tự co vừa khung bằng Pillow RGBA PNG (hỗ trợ đầy đủ dấu tiếng Việt), lưu mẫu kênh mặc định tại `.studio/channel-tag.json` và hàng đợi `prepare_channel_tag`.
+  - `core/region_subtitles.py`, `core/import_narration.py`, `core/remix.py`: ghép tagname kênh và phụ đề tiếng Việt trong **cùng 1 lượt encode FFmpeg** (dùng `run_with_encoder_fallback`); hỗ trợ gắn tagname độc lập ngay cả trên video chưa dịch/chưa có phụ đề và tự giữ lại tagname khi trộn lại âm thanh hoặc ghép thuyết minh mới.
+  - `app/workbench.py` & `app/desktop.py`: thêm mục **Tagname kênh** dưới **Phụ đề tiếng Việt**, nâng cấp `VideoPoster` hiển thị khung xanh lá cùng chữ tagname xem trước trực tiếp khi kéo chọn trên hình video, nút **Lưu mẫu kênh** dùng lại vị trí/kiểu cho video sau và nút **Gỡ tagname**.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `python scripts/gui_smoke.py`: đạt, đã xem ảnh `workbench-revised.png` xác nhận mục **Tagname kênh** gọn đúng vị trí.
+  - `pytest -q -p no:cacheprovider tests/test_channel_tag.py`: **3 passed in 2.48s** (PNG RGBA tiếng Việt, render FFmpeg thật độc lập + kết hợp phụ đề/blur, kiểm tra đổi pixel thực tế, test kéo chọn vùng GUI & lưu mẫu mặc định).
+  - `pytest -q -p no:cacheprovider tests/test_channel_tag.py tests/test_region_subtitles.py tests/test_video_export.py tests/test_import_narration.py tests/test_gui.py tests/test_timeline_ui.py`: **84 passed in 38.99s**.
+
+## Dọn gọn mã nguồn (giữ nguyên toàn bộ chức năng) — 2026-12-11
+
+- Rút gọn **979 dòng mã** trên 14 module (`10.319 → 9.340` dòng, `0` import thừa, lưu cục bộ, chưa push):
+  - `workers/douyin_browser.py`, `app/seo_dialog.py`, `app/browser_login.py`, `core/youtube_seo.py`, `core/channel_tag.py`, `storage/download_settings.py`, `storage/seo_settings.py`, `providers/youtube_seo.py`, `workers/seo.py`, `core/video_encoder.py`.
+  - Gộp logic áp lại phụ đề/tagname sau khi đổi âm thanh thành `reapply_visuals` trong `core/region_subtitles.py` (dùng chung cho `core/import_narration.py` và `core/remix.py`, bỏ import thừa `run_process`).
+  - Gộp helper chọn màu `_paint_swatch` và `_start_poster_selection` trong `app/desktop.py`; nâng cấp `app/views.py:hbox` hỗ trợ cả `QWidget` và `QLayout`.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - Hồi quy toàn bộ `pytest -q -p no:cacheprovider`: **317/318 passed** ở lượt đầu (phát hiện 1 lỗi `hbox` không nhận `QFormLayout` trong `test_youtube_seo_dialog_gui`); sau khi sửa `app/views.py:hbox`, chạy lại nhóm `test_youtube_seo`, `test_channel_tag`, `test_video_encoder`, `test_downloader`: **29 passed in 9.89s**, và `scripts/gui_smoke.py`: đạt.
+
+## Sửa lỗi kẹt trạng thái tự động khi nhận diện lại thủ công — 2026-12-11
+
+- Chẩn đoán từ job `8bb48d7a1d` (`https://v.douyin.com/SKvP6gf6X78/`): khi chế độ **Xử lý tự động** dừng ở pha `narration` (do lời gốc chưa rõ) rồi người dùng chọn **Nhận diện lại lời gốc…** thủ công, `Repository.prepare_recognition` đổi `mode='transcribe'` nhưng không xóa khóa `config['automatic']`. Khi chạy tiếp, `run_job` lại rẽ vào `run_automatic`, báo lỗi `automatic_settings: Cấu hình xử lý tự động không hợp lệ.` và chuyển task sang `failed`, khiến giao diện ẩn luôn nút **Dịch sang tiếng Việt…**.
+- Sửa lỗi (lưu cục bộ, chưa push):
+  - `storage/repository.py`: xóa khóa `automatic` trong cả `prepare_recognition` và `prepare_translation` khi người dùng chủ động chuyển sang thao tác thủ công.
+  - `app/desktop.py` & `app/views.py`: chỉ hiển thị nút **Tiếp tục xử lý tự động** khi `mode == 'translate'`; bật lại nút **Dịch sang tiếng Việt…** / menu **Dịch lời thoại trên task này…** cho task `transcribe` đã có `transcript.json` kể cả khi đang ở trạng thái `failed/cancelled/interrupted` để tự cứu các task bị kẹt cũ.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_automatic.py tests/test_gui.py`: **64 passed in 37.97s** (gồm 2 test mới tái hiện đúng luồng dừng tự động → nhận diện lại → dịch thủ công và phục hồi task `failed` có `automatic` cũ trên GUI).
+
+
+## Tự động nhận diện và dịch lại riêng các đoạn chưa rõ trong Xử lý tự động — 2026-12-11
+
+- Triển khai cơ chế tự động sửa cục bộ chỉ cho các đoạn bị đánh dấu `[không rõ lời gốc]` (`<= 20` đoạn) ngay trong **Xử lý tự động**, không phải nhận diện lại cả video và không cần người dùng thao tác thủ công (lưu cục bộ, chưa push):
+  - `core/auto_repair.py`: thêm `repair_uncertain_segments(...)` thực hiện 3 bước khép kín chỉ trên các ID chưa rõ: (1) đối chiếu OCR cục bộ chỉ trên các dòng chưa rõ (nếu có OCR), (2) cắt đoạn âm thanh mở rộng đệm `±1.5 giây` bằng FFmpeg và chạy Whisper STT riêng cho từng đoạn chưa cải thiện được, (3) gọi `repair_translate` dịch lại riêng các ID đó kèm ngữ cảnh mở rộng (tối đa 6 câu trước + 6 câu sau) ở chế độ gần nghĩa (`approximate`), sau đó cập nhật nguyên tử `translation.json`, `transcript.json`, artifact SQLite và xuất báo cáo `auto-repair-report.json`.
+  - `workers/speech.py` & `core/speech_pipeline.py`: thêm hành động `repair_translate` kèm retry có backoff/xử lý giới hạn tần suất (429) và heartbeat tiến độ.
+  - `core/automatic.py`: nối `repair_uncertain_segments` ngay khi pha `narration` gặp `translation_uncertain` (chạy tối đa 1 lần cho mỗi bản dịch theo `repaired_translation_hash` để tránh vòng lặp vô hạn hoặc tốn API lặp lại). Nếu tự sửa xong toàn bộ, pipeline tự chạy tiếp sang lồng tiếng AI33 → phụ đề → hoàn tất; nếu vẫn còn đoạn thực sự không nghe ra, hệ thống vẫn dừng minh bạch ở `awaiting_review` (không âm thầm xóa cảnh báo hay bịa lời).
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_automatic.py tests/test_speech.py tests/test_translation_quality.py tests/test_approximate_translation.py`: **49 passed in 44.02s** (gồm 4 test mới cho tự sửa xong rồi chạy hết tự động, không lặp lại quá 1 lần trên cùng hash, bỏ qua khi vượt ngưỡng 20 đoạn, và kiểm thử trực tiếp action `repair_translate` với ngữ cảnh rộng + retry).
+
+## Tự động sửa lỗi nhận diện ngay trong quá trình STT và dịch (mọi chế độ) — 2026-12-11
+
+- Mở rộng cơ chế tự động sửa sai sang **trực tiếp bên trong bước nhận diện (STT)** và **bước dịch**, áp dụng cho cả chế độ chạy thủ công (**Nhận diện**, **Dịch sang tiếng Việt**) lẫn **Xử lý tự động** (lưu cục bộ, chưa push):
+  - **Trong quá trình nhận diện (`workers/speech.py`)**: thêm `_auto_fix_stt_segments(...)` tự phát hiện các đoạn có cảnh báo STT chưa chắc (`avg_logprob < -1`, `compression_ratio > 2.4`, xác suất từ `< 0.55`) hoặc ký tự lỗi (`\ufffd`) (tối đa 20 đoạn). Dùng lại ngay model Whisper đang nạp sẵn trong RAM/VRAM (không nạp lại model), cắt đoạn audio đệm `±1.5 giây` từ WAV và giải mã lại với `condition_on_previous_text=False` và `temperature=(0.0, 0.2, 0.4)` để thoát lỗi lặp/ảo giác ngữ cảnh. Chỉ thay thế khi kết quả mới có độ tin cậy tốt hơn rõ rệt và không chứa `\ufffd`; lưu thống kê vào `stt_auto_fixed`. Sau đó OCR (nếu bật) tiếp tục đối chiếu trên lời thoại đã làm sạch.
+  - **Trong quá trình dịch (`core/speech_pipeline.py`, `core/auto_repair.py`)**: móc `repair_uncertain_segments(...)` trực tiếp vào `finish_transcript` ngay sau bước dịch cho mọi chế độ (`run_speech`, `translate_current`, `translate_existing`, `run_automatic`). Các đoạn clip sửa sử dụng cờ `is_repair_clip=True` (giải mã sạch không dính prompt lỗi) và cập nhật đồng bộ `input_hash` của artifact `translation` khớp với `transcript.json` mới để lần resume sau không bị dịch lại cả video.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_speech.py tests/test_automatic.py tests/test_translation_quality.py tests/test_approximate_translation.py`: **52 passed in 99.93s** (gồm 3 test mới: tự fix STT ngay trong bộ nhớ không nạp lại model, giữ nguyên cảnh báo nếu giải mã lại không tốt hơn, và tự sửa trong luồng dịch thủ công đồng bộ hash artifact).
+
+## Chặn triệt để lỗi dịch sót chữ Hán, mặc định gần nghĩa và nâng ngưỡng tự sửa 1 lượt — 2026-12-11
+
+- Chẩn đoán thực tế trên job `8bb48d7a1dab40fc8b4bad6d64703d55` (548 đoạn, `gemini-3.5-flash-lite`, `batch_size=5`): đúng 1 lô 5 câu (`s000166..s000170`) bị model copy nguyên văn tiếng Trung (`translated_text == source_text`), nhưng bộ kiểm tra cũ chỉ kiểm tra chuỗi khác rỗng nên chấp nhận và lưu luôn vào cache.
+- Triển khai kiểm soát nhiều lớp để nhận diện & dịch 1 lượt sạch hoàn toàn, không còn tình trạng đoạn dịch đoạn giữ nguyên tiếng Trung (lưu cục bộ, chưa push):
+  - `providers/translation.py`: bổ sung chỉ thị bắt buộc dịch trọn vẹn sang `target_language`, không bao giờ để sót hay copy chữ gốc tiếng Trung khi dịch sang ngôn ngữ khác.
+  - `core/translation.py`: thêm `is_untranslated(source_text, translated_text, target, glossary)` phát hiện chữ Hán chưa dịch (bỏ qua từ nằm trong `glossary`), tích hợp vào `validate_response(...)`.
+  - `core/incremental_translation.py`: `parse_partial` loại bỏ ngay các câu chưa dịch sang ngôn ngữ đích để hệ thống tự chia nhỏ lô và retry ngay trong lúc dịch; `cached_text` tự động bỏ qua các file cache bẩn cũ còn chữ Hán thay vì đọc lại.
+  - `workers/speech.py`: nâng ngưỡng tự sửa STT trong bộ nhớ lên tối đa **60 đoạn nặng nhất** (`MAX_STT_AUTO_FIX = 60`, ưu tiên đoạn có ký tự lỗi `\ufffd` và nhiều cảnh báo nhất thay vì bỏ qua toàn bộ trên video dài); đồng thời bật kiểm tra `is_untranslated` trong `repair_translate`.
+  - `core/narration.py` & `core/auto_repair.py` & `core/speech_pipeline.py` & `core/automatic.py`: thêm `untranslated_translation_rows(...)` chặn tuyệt đối đoạn còn chữ Hán đi vào AI33 TTS; `repair_uncertain_segments` nâng giới hạn lên **50 đoạn** (`MAX_AUTO_REPAIR_SEGMENTS = 50`), sửa thẳng riêng các đoạn chưa dịch bằng `repair_translate` mà không tốn công chạy lại STT cho đoạn đã có lời gốc sạch, và mặc định chế độ dịch gần nghĩa (`approximate`) khi khởi chạy xử lý tự động.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_automatic.py tests/test_speech.py tests/test_translation_quality.py tests/test_approximate_translation.py tests/test_incremental_translation.py tests/test_segments_translation.py tests/test_narration.py`: **98 passed in 48.85s** (gồm 3 test mới: từ chối & tự retry lô copy chữ Hán + bỏ qua cache bẩn, chặn đoạn chưa dịch trước TTS, và tự động dịch bổ sung đoạn sót chữ Hán không cần chạy lại STT).
+
+## Tăng tốc chèn phụ đề & render Bản sửa (GPU Windows `h264_mf`, `boxblur`, cache font) — 2026-12-11
+
+- Chẩn đoán nguyên nhân chèn phụ đề chậm trên máy Windows hiện tại:
+  1. `h264_nvenc` bị chặn bởi driver NVIDIA cũ (`573.22 < 610.00`), nên trước đây FFmpeg rơi thẳng về CPU `libx264 -preset medium -crf 18` (~1.1× thời gian thực trên 1080p 30fps → video 26 phút tốn ~24 phút).
+  2. Bộ lọc `gblur=sigma=18` chạy mờ Gaussian 2D trên CPU chậm hơn đáng kể so với `boxblur`.
+  3. `build_ass(...)` nạp lại file `.ttf` từ ổ đĩa trong từng vòng lặp kích cỡ chữ cho mỗi câu thoại.
+  4. `activity()` đọc lại toàn bộ `progress.txt` từ đầu mỗi lần poll và không cập nhật mốc thời gian tiến độ; cuối bước còn copy toàn bộ file `.mkv` hàng trăm MB sang `output/previews/` thay vì đổi tên nguyên tử cùng ổ đĩa.
+- Các tối ưu đã áp dụng (lưu cục bộ, chưa push):
+  - `core/video_encoder.py`: bổ sung thăm dò **tăng tốc phần cứng Windows MediaFoundation (`h264_mf`, `-quality 85`)** làm tầng ưu tiên thứ hai sau `h264_nvenc` (tự động fallback về CPU nếu lỗi), đồng thời nâng tốc độ CPU dự phòng từ `libx264 -preset medium -crf 18` sang `libx264 -preset veryfast -crf 19`.
+  - `core/region_subtitles.py`: thay `gblur` bằng `_blur_filter(...)` dùng `boxblur` an toàn theo kích thước vùng (cho cả vùng phụ đề lẫn nền mờ tagname kênh); cache `ImageFont.truetype` trong `build_ass`; chỉ đọc 2 KB cuối của `progress.txt` và cập nhật `last_act` thật khi `out_time_us` tiến triển; dùng `os.replace` đổi tên nguyên tử tức thì khi cùng ổ đĩa (fallback `copy_atomic` nếu khác ổ).
+- Benchmark đo thực tế trên 10 giây 1080p 30fps (`testsrc2` + làm mờ vùng phụ đề `1840×200`):
+  - Cũ (`gblur + libx264 medium`): **9.36s** (`1.1×` thời gian thực).
+  - CPU mới (`boxblur + libx264 veryfast`): **4.38s** (`2.3×` thời gian thực — nhanh hơn **2.1×**).
+  - Phần cứng mới (`boxblur + h264_mf`): **3.11s** (`3.2×` thời gian thực — nhanh hơn **3.0×**; với nội dung 2D/hoạt hình nhẹ đạt tới ~5× thời gian thực).
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_region_subtitles.py tests/test_channel_tag.py tests/test_video_export.py tests/test_automatic.py -k "not test_gui_recovers"`: **51 passed in 145.54s** (chạy FFmpeg thật với `h264_mf` và `boxblur`, giữ chuẩn độ nét/màu phụ đề, đúng FPS, và xuất MP4 stream-copy bình thường).
+
+## Đồng nhất cỡ chữ phụ đề trên toàn bộ video & cân bằng ngắt dòng — 2026-12-11
+
+- Nguyên nhân: `build_ass(...)` trong `core/region_subtitles.py` trước đây tự co cỡ chữ độc lập cho từng câu thoại (`\fs{size}` khác nhau theo từng dòng). Trên video thực tế 548 câu (`8bb48d7a1d`, vùng mờ cao `9.5%`, cỡ chữ yêu cầu `60`), kết quả bị nhảy qua lại giữa **25 cỡ chữ khác nhau** (`34` đến `60`), khiến câu ngắn chữ rất to còn câu dài bị thu nhỏ hẳn.
+- Cách sửa (lưu cục bộ, chưa push):
+  - `core/region_subtitles.py`: tách hàm `_wrap_lines(..., balance=True)` và nâng cấp `build_ass(...)` thành 2 lượt:
+    1. Tìm **một cỡ chữ đồng nhất duy nhất (`uniform_size`)** lớn nhất mà toàn bộ câu thoại trong video đều vừa khung chọn (tốc độ tính `O(N)` — 548 câu chỉ mất ~2.0 giây).
+    2. Xuất toàn bộ các dòng phụ đề với cùng một `\fs{uniform_size}` và căn cân đối độ dài hai dòng khi xuống dòng (tránh dòng 2 bị lẻ 1–2 từ).
+- Kiểm thử:
+  - Kiểm chứng trên chính 548 câu của job thực tế `8bb48d7a1d`: từ 25 cỡ chữ khác nhau (`34..60`) rút về **duy nhất 1 cỡ đồng đều (`{'34'}`)** trong `2087.2ms`.
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_region_subtitles.py`: **21 passed in 30.53s** (gồm test mới `test_uniform_font_size_across_short_and_long_captions`).
+
+## Tối ưu thêm bộ lọc làm mờ 4K (pyramidal downscale-blur) & bỏ crop thừa — 2026-12-11
+
+- Đối chiếu các job thực tế trong `.studio/studio.db`: tất cả các video 25 phút trước đây đều là **Full HD (`1920×1080`)**, riêng video 26 phút `8bb48d7a1d` Douyin tải về ở **4K UHD (`3840×2160` HEVC — gấp 4× số pixel/khung hình)**, nên tốn ~68% thời gian chỉ cho chuỗi lọc khung hình 4K trên CPU.
+- Benchmark trên 10 giây của chính `8bb48d7a1d/source.mp4` (trong lúc job nền đang chạy song song): `boxblur + h264_mf` tốn `36.39s`, đổi sang làm mờ thu gọn 1/4 (`downscale-blur + h264_mf`) giảm xuống **`24.21s`** (**nhanh hơn 1.5× / giảm 33% thời gian**); kiểu `drawbox` (dải đen/phủ đen) giảm còn `19.74s` (**nhanh hơn 1.84×**).
+- Cập nhật `core/region_subtitles.py` (lưu cục bộ, chưa push):
+  - Nâng cấp `_blur_filter(...)` dùng kỹ thuật thu gọn 1/4 (`scale` `fast_bilinear` → `boxblur` 2 pass → phóng lại `{w}:{h}`) cho vùng lớn (`w >= 64, h >= 32, sigma >= 6`).
+  - Bỏ filter `crop=iw:{expected_height}:0:0` thừa khi không cắt khung hình (`crop_y == 0` và `expected_height == height`).
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_region_subtitles.py tests/test_channel_tag.py`: **24 passed in 84.93s**.
+
+## Tính năng xóa task vĩnh viễn, dọn preview nhẹ máy & vẫn xem lại Bản sửa từ MP4 đã xuất — 2026-12-11
+
+- Triển khai quản lý dung lượng an toàn (độc lập Qt trong `storage/cleanup.py`, lưu cục bộ, chưa push):
+  - `storage/cleanup.py`:
+    - `preview_files_for_job`, `delete_job_previews`: tìm và xóa an toàn các file `.preview.mkv` (kể cả bản preview cũ còn sót) thuộc đúng task đang rảnh, xóa bản ghi artifact `preview`, tuyệt đối không chạm tới video gốc, bản dịch, giọng AI33 hay file MP4 đã xuất.
+    - `scan_cleanable_previews`, `cleanup_previews`: quét hàng loạt preview của các task **đã xuất MP4 hợp lệ** và các file `.preview.mkv` thừa/mồ côi trong `output/previews/` (bỏ qua mọi task đang chạy/đang chờ), hỗ trợ dọn cả preview chưa xuất khi người dùng xác nhận rõ ràng.
+    - `delete_job`: xóa vĩnh viễn task đã dừng/hoàn tất khỏi SQLite (`jobs`, `artifacts`, `archived_jobs`, `task_names`), xóa thư mục workspace `.studio/jobs/<id>/` (đã xác minh `.owner`), file preview và bản xuất transcript JSON tạm — **không bao giờ xóa video gốc trên máy người dùng hay file `.mp4` đã xuất**.
+  - `app/views.py` & `app/desktop.py`:
+    - Bổ sung `valid_exported_render` và `playable_revised_media`: khi đã xóa `.preview.mkv`, các video **đã xuất MP4** vẫn mở xem lại được **`Bản sửa`** (và hiển thị nhãn `· bản đã xuất MP4` + track timeline) trực tiếp từ file `.mp4` đã xuất.
+    - Thêm `release_player_if_using(...)` tự ngắt `QMediaPlayer` trước khi xóa để tránh lỗi khóa file trên Windows.
+    - Thêm nút **`Dọn preview nhẹ máy…`** ở chân cột Thư viện và 2 mục **`Xóa preview (nhẹ máy)…`**, **`Xóa task vĩnh viễn…`** trong menu `…` của từng task (đều hiển thị dung lượng dự kiến giải phóng và hỏi xác nhận rõ ràng trước khi xóa).
+- Kiểm thử & xác minh trực quan:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_cleanup.py`: **3 passed in 3.05s** (kiểm thử dọn preview đã xuất giữ nguyên preview chưa xuất & task đang chạy, xóa task không động tới file gốc/MP4 xuất, và kiểm thử GUI xác nhận video đã xuất vẫn phát được `Bản sửa` sau khi xóa preview).
+  - `python scripts/gui_smoke.py`: đạt, đã xem ảnh `workbench-revised.png` xác nhận nút `Dọn preview nhẹ máy…` hiển thị gọn đẹp ở chân cột Thư viện.
+
+## Sửa lỗi menu ngữ cảnh (`QMenu`) bị nền đen khó đọc trên Windows 11 Dark Mode — 2026-12-11
+
+- Nguyên nhân: trên Windows 11 bật chế độ tối (Dark Mode), Qt 6.12 mặc định `ColorScheme` tối và `QMenu` có `border-radius: 8px` kết hợp kế thừa từ nút `taskMenu` trong suốt khiến nền popup `QMenu` bị tô đen `#000000` trong khi chữ là màu tối `#0f172a`.
+- Cách sửa (`app/desktop.py`, lưu cục bộ, chưa push):
+  - Thêm `apply_light_theme(app)`: ép `app.styleHints().setColorScheme(Qt.ColorScheme.Light)` và gắn `QPalette` sáng đầy đủ cho toàn ứng dụng (`Fusion` + `STYLE`).
+  - Sửa CSS cho `QMenu` / `QMenu::item` / `QMessageBox` / `QInputDialog`: đặt tường minh `background-color: #ffffff; color: #0f172a;` trên cả khung menu lẫn từng mục và bỏ `border-radius` trên cửa sổ popup `QMenu` (tránh lỗi góc đen DWM).
+- Kiểm thử: `compileall app/desktop.py` thoát mã `0`; render kiểm chứng trực tiếp `QMenu` (`bg_rgb=(255, 255, 255)`); `pytest -q -p no:cacheprovider tests/test_cleanup.py`: **3 passed in 2.92s**.
+
+## Sửa lỗi `NameError` khi xóa task / preview đang mở trên trình phát — 2026-12-11
+
+- Nguyên nhân: `release_player_if_using(...)` trong `app/desktop.py` gọi `QCoreApplication.processEvents()` nhưng module chỉ import `QApplication` (chưa import `QCoreApplication`), gây `NameError` mỗi khi xóa đúng task hoặc file preview đang được phát và bị `self.error(exc)` gom về thông báo chung.
+- Cách sửa (lưu cục bộ, chưa push):
+  - `app/desktop.py`: đổi sang `QApplication.processEvents()`.
+  - `storage/cleanup.py`: bổ sung `_unlink_retry` và `_rmtree_retry` (thử lại ngắn 4 lần khi gặp `PermissionError` lúc Windows đang nhả tay cầm file media).
+  - `tests/test_cleanup.py`: mở rộng test GUI chọn đúng task đang mở trong trình phát trước khi bấm xóa để phủ nhánh `hit=True`.
+- Kiểm thử: `compileall` thoát mã `0`; `pytest -q -p no:cacheprovider tests/test_cleanup.py`: **3 passed in 3.04s**.
+
+## Giới hạn chất lượng tải mặc định tối đa 1080p (tránh tải 2K/4K không cần thiết) — 2026-12-12
+
+- Thêm thiết lập `max_resolution` mặc định **`1080`** (bỏ qua 2K/4K, chọn tối đa Full HD 1080p cho cả video ngang lẫn video dọc, vẫn cho phép đổi sang 720p / 2K / Cao nhất 4K khi cần — lưu cục bộ, chưa push):
+  - `storage/download_settings.py`: thêm `MAX_RESOLUTIONS = (0, 720, 1080, 1440, 2160)` và `DEFAULT_MAX_RESOLUTION = 1080`, tự áp dụng `1080` cho cấu hình hiện có chưa lưu trường này.
+  - `workers/douyin_browser.py`: nâng cấp `extract_aweme_candidates(..., max_resolution=1080)` lọc theo **cạnh ngắn `min(width, height) <= max_resolution`** (giữ đúng cả `1920×1080` ngang lẫn `1080×1920` dọc, bỏ qua 2K/4K và ưu tiên H.264 trước HEVC; chỉ fallback lên luồng cao hơn nếu video hoàn toàn không có bản <= 1080p).
+  - `workers/download.py`: thêm `ytdlp_format_options(max_resolution)` cho YouTube/Bilibili (`height<=1080` / `width<=1080` kèm `format_sort=["proto:https", "res:1080"]`) và truyền `max_resolution` sang `execute_douyin(...)`.
+  - `app/views.py` & `app/desktop.py`: thêm mục **Chất lượng tối đa** (`Tối đa 1080p (khuyên dùng)` mặc định, `720p`, `1440p (2K)`, `Cao nhất (tới 4K)`) trong **Cài đặt → Nâng cao → Tải video**.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_downloader.py tests/test_cleanup.py`: **22 passed in 3.08s** (gồm test mới `test_download_max_resolution_caps_douyin_and_ytdlp_to_1080p` kiểm chứng cả video ngang 4K/2K/1080p, video dọc 4K/1080p, chế độ 4K không giới hạn, và format selector của yt-dlp).
+
+## Tăng tốc công đoạn nhận diện lời thoại / đối chiếu OCR gấp ~10× — 2026-12-12
+
+- Chẩn đoán trực tiếp trên job đang chạy `f0b42e0048` (video 34,5 phút):
+  - **Whisper STT (`large-v3-turbo` trên GPU CUDA)**: chạy xong toàn bộ 7 chunk chỉ mất **2 phút 48 giây** (`11:22:05 → 11:24:53`).
+  - **Đối chiếu phụ đề gốc (OCR cục bộ trên CPU)**: chiếm gần như toàn bộ thời gian chờ — tạo proxy `subtitle-strip.avi` bị bóp `-threads 2` tốn **1 phút 55 giây**, rồi chạy RapidOCR đơn luồng với `Det.limit_side_len=960`, 3 khung hình cố định/câu và gọi `atomic_json` (`os.fsync`) cho từng file `<ms>.json` đơn lẻ (~2.200 file), tụt tốc độ thực tế xuống **`650 ms/khung`** (~22–25 phút cho video 34 phút).
+- Benchmark thực tế trên 60 khung của chính `f0b42e0048/ocr-frames/.../subtitle-strip.avi` (CPU 12 luồng):
+  - Đọc tuần tự 60 khung: `0.47s` (`7.9 ms/khung`).
+  - **3 worker RapidOCR song song** (`ThreadPoolExecutor(3)`, mỗi worker `intra_op_num_threads=2`, `Det.limit_side_len=640`): **`3.03s` (`50.5 ms/khung` — nhanh hơn ~13× so với thực tế cũ)**, độ khớp giữ nguyên (`20/20` giống hệt 960px trên mẫu đối chiếu).
+- Các tối ưu đã áp dụng (`core/ocr_subtitles.py`, lưu cục bộ, chưa push):
+  - Tạo proxy FFmpeg với `-threads 0` (tận dụng đủ lõi CPU) và `scale=640:-2`.
+  - Chạy **song song tối đa 3 phiên bản RapidOCR** (ONNX Runtime giải phóng GIL ở C++) theo lô 12 câu.
+  - **Đồng thuận sớm 2 khung**: lấy mẫu `.25` và `.75` trước; chỉ đọc và chạy OCR khung giữa `.50` khi 2 khung đầu chưa đồng thuận (cắt giảm ngay ~30–33% số khung cần suy luận mà không đổi tiêu chuẩn `consensus`).
+  - **Gom cache 1 file `frames-cache.json`** (ghi nguyên tử định kỳ mỗi ~30 khung mới và khi thoát/hủy) thay vì 2.200 lần `os.fsync()` lẻ trên Windows NTFS; vẫn tương thích đọc tiếp các file `<ms>.json` cũ nếu tiếp tục task đang dở.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_ocr_subtitles.py tests/test_speech.py`: **30 passed in 8.90s** (gồm test mới `test_early_consensus_runs_mid_frame_only_when_endpoints_disagree`).
+
+## Tối ưu dung lượng preview & MP4 xuất ra (giảm ~3×), tự xóa preview cũ và tự dọn sau khi xuất — 2026-12-15
+
+- Chẩn đoán trực tiếp trên `output/previews/` (**203 file = 15,64 GB**, riêng video 63,5 phút `1b031e59b4` phình tới **5,02 GB / 11,05 Mbps**):
+  1. `h264_mf -rate_control quality -quality 85` không giới hạn bitrate nên đẩy hình ảnh 1080p lên `6,7–9,6 Mbps`.
+  2. Mỗi lần áp dụng lại phụ đề/tagname/trộn âm đều sinh file `.preview.mkv` mới mà không xóa bản preview cũ của cùng task (và còn lưu dư thêm bản trung gian `preview.mkv` trong `.studio/jobs/`).
+  3. File `.preview.mkv` vẫn nằm lại sau khi xuất `.mp4` dù app đã xem lại được `Bản sửa` từ file `.mp4` đã xuất.
+- Triển khai 3 tối ưu (lưu cục bộ, chưa push):
+  - `core/video_encoder.py`: đổi `MF_ARGS` sang **`-rate_control u_vbr -b:v 2500k -maxrate 4000k`** (đo thực tế trên 10 giây của `1b031e59b4/source.mp4`: giữ nguyên tốc độ `3.26s` vs `3.21s`, giảm bitrate từ `6.68 Mbps` xuống `2.56 Mbps` → nhẹ hơn **~3×** cho cả preview lẫn MP4 xuất ra) và tinh chỉnh `CPU_X264_ARGS` sang `-preset veryfast -crf 20`.
+  - `storage/cleanup.py`, `core/region_subtitles.py`, `core/import_narration.py`, `core/timeline_narration.py`: thêm `prune_job_previews(..., keep=...)` tự động xóa các bản `.preview.mkv` cũ của cùng task ngay sau khi lưu thành công bản preview mới và xóa file trung gian `folder/preview.mkv` thừa trong workspace.
+  - `core/video_export.py` & `app/desktop.py`: thêm tùy chọn `cleanup_preview` trong `prepare_export` (bật `True` khi xuất từ giao diện desktop sau khi nhả `QMediaPlayer`) để tự động xóa `.preview.mkv` ngay khi `.mp4` xuất ra đã được xác minh hợp lệ và lưu DB (`Bản sửa` vẫn xem lại trực tiếp từ file `.mp4` đã xuất).
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_video_export.py tests/test_region_subtitles.py tests/test_channel_tag.py tests/test_import_narration.py -k "not gui"`: **36 passed in 64.48s**.
+  - `pytest -q -p no:cacheprovider tests/test_cleanup.py`: **3 passed in 3.76s**.
+
+## Rà soát toàn hệ thống & triệt tiêu mọi điểm phồng dung lượng / sinh file chồng chéo — 2026-12-15
+
+- Quét thực tế toàn bộ `.studio/` (`jobs: 8,37 GB`) và `output/` (`4,38 GB` ngoài previews), phát hiện và vá dứt điểm toàn bộ 5 điểm sinh file trùng/chồng nhau (lưu cục bộ, chưa push):
+  1. **Proxy OCR `subtitle-strip.avi` (350–405 MB/video) bị nhân đôi và không bao giờ xóa**:
+     - `core/auto_repair.py` & `core/automatic.py`: chuyển `ocr_refine(...)` dùng chung trực tiếp `workspace.owned(job_id)` thay vì tạo thư mục con riêng (`auto-repair/ocr`, `automatic-ocr`) vốn khiến FFmpeg tạo thêm bản `subtitle-strip.avi` 405 MB thứ hai.
+     - `core/ocr_subtitles.py`: kiểm tra `all_cached` trước khi tạo/mở `subtitle-strip.avi` và **tự động xóa `subtitle-strip.avi` + `proxy.json`** ngay sau khi tất cả khung hình đã lưu gọn trong `frames-cache.json` (nếu hủy/lỗi giữa chừng vẫn giữ lại để resume nhanh).
+  2. **WAV trộn dư trong `jobs/<id>/mix/<hash>/dubbed_audio.wav` (620 MB) & `external-narration/` (147 MB)**:
+     - `core/timeline_narration.py` & `core/import_narration.py`: sau khi sao chép xong sang `output/audio/`, tự động xóa bản WAV trùng trong `mix/`, xóa các thư mục `mix/*` và `external-narration/*` cũ cùng các file `output/audio/<id>.imported-*` / `dubbed-*` đời trước.
+  3. **Bản preview trung gian trong workspace (`srt-narration/preview.mkv` — 1,23 GB) & preview cũ chồng lên nhau**:
+     - Đã khóa chặt trên cả 3 nhánh tạo preview (`region_subtitles`, `timeline_narration`, `import_narration`) và mở rộng `preview_files_for_job` + `scan_cleanable_previews` quét cả file `.preview.mkv` đời cũ nằm ngoài thư mục gốc `output/`.
+  4. **Xóa task (`storage/cleanup.py:delete_job`) dọn sạch mọi bản xuất phụ**:
+     - Bổ sung xóa `output/audio/<id>.*`, `output/transcripts/<id>.*`, `output/seo/<id>.*` và bản sao download `output/<id>.mp4`/`.metadata.json`, tuyệt đối không động tới `output/videos/` (MP4 đã xuất) hay file `local_source` của người dùng.
+  5. **Nâng cấp nút `Dọn preview & file tạm…` (`storage/cleanup.py`, `app/views.py`, `app/desktop.py`)**:
+     - Bổ sung `scan_cleanable_temp` & `cleanup_temp_caches` dọn luôn các file tạm tồn cũ (OCR proxy AVI, WAV trộn dư, `srt-narration/preview.mkv` trùng) nhưng giữ nguyên `source.mp4`, bản dịch, `narration-cache/` (AI33 đã trả phí) và MP4 xuất ra. Trên máy hiện tại quét ra thêm ngay **4,90 GB** (`79` preview cũ = `1,21 GB` + `38` file tạm trùng = `3,70 GB`).
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_ocr_subtitles.py tests/test_cleanup.py tests/test_timeline_narration.py tests/test_import_narration.py tests/test_srt_narration.py` + `tests/test_automatic.py -k "not test_gui_recovers"`: **60/60 passed** (gồm test mới kiểm chứng tự xóa `subtitle-strip.avi` sau khi OCR xong và `cleanup_temp_caches` giữ nguyên cache AI33/MP4 xuất ra).
+
+## Hạ thêm dung lượng preview (FLAC lossless s16 + bitrate gọn `1.2M / max 2.5M`) — 2026-12-15
+
+- Kiểm tra thực tế file preview `1,78 GB` (`1b031e59b4`, dài 63,5 phút 1080p): gồm `~1,14 GB` hình H.264 (`2.51 Mbps`) và **`~642 MB` âm thanh `pcm_s16le` không nén** (chiếm 36% dung lượng).
+- Tối ưu tiếp (lưu cục bộ, chưa push):
+  - `core/video_encoder.py`: hạ mục tiêu `h264_mf` sang **`u_vbr -b:v 1200k -maxrate 2500k`** (đo thực tế trên video 63 phút: `1.16s` cho 10s — nhanh ngang cũ, ước tính hình 63 phút chỉ còn **`~796 MB`**, sai lệch pixel trên `testsrc2` chỉ `0.87 < 8.0`), đồng thời tinh chỉnh `libx264 -preset veryfast -crf 23` và `h264_nvenc -cq 23`.
+  - `core/region_subtitles.py` & `core/timeline_narration.py`: chuyển âm thanh file preview `.mkv` từ `pcm_s16le` (`642 MB/tiếng`) sang **`flac -sample_fmt s16 -compression_level 1`** (`~271 MB/tiếng`, tốc độ ngang nhau `0.09s` cho 10s, **nén lossless 100% khớp từng bit PCM 16-bit** trước khi xuất AAC).
+  - Kết hợp cả hai giúp preview video 63,5 phút giảm từ `5,02 GB → 1,78 GB →` còn khoảng **`~1,0 GB`**, và file `.mp4` khi xuất ra chỉ còn **`~850–900 MB`** (và tự động xóa file preview sau khi xuất xong MP4 từ giao diện).
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_region_subtitles.py tests/test_video_export.py tests/test_timeline_narration.py tests/test_import_narration.py tests/test_automatic.py -k "not test_gui_recovers and not test_channel_tag_gui"`: **62 passed in 75.35s**.
+
+## Sửa lỗi phát xem trước video trong app bị giật khung hình (tối ưu Timeline nhanh hơn ~940×) — 2026-12-15
+
+- Chẩn đoán nguyên nhân giật khung hình khi phát video dài trong app:
+  1. `TimelinePanel.set_position(...)` nối trực tiếp vào `QMediaPlayer.positionChanged` (bắn 30–60 lần/giây) và gọi `self.canvas.update()` vẽ lại **toàn bộ 1.400+ đoạn lời thoại × 2 track (~2.800 khung chữ nhật bo góc + `elidedText`)** bằng `QPainter` trên luồng giao diện chính. Đo thực tế trên 1.400 đoạn mất **`461.2 ms` mỗi khung hình (~2 FPS)**, làm treo luồng hiển thị `QVideoWidget` gây giật nặng.
+  2. `self.timer` vẫn chạy `refresh_jobs()` mỗi 1 giây ngay cả khi hàng đợi đang nghỉ và đang phát video (truy vấn SQLite, `stat()` đĩa và tạo lại tuple 1.400 phần tử `voices.items()` trên luồng chính).
+- Cách sửa (lưu cục bộ, chưa push):
+  - `app/timeline.py`: cache toàn bộ nền + thước + tất cả clip của `TimelineCanvas` vào một `QPixmap` (`_bg_cache`, chỉ vẽ lại khi dữ liệu/kích thước/vùng chọn thay đổi) kèm cắt lọc theo khoảng thời gian hiển thị; `set_position` chỉ vẽ lại đúng dải hẹp 20px quanh kim phát khi tọa độ pixel thực sự đổi và tiết lưu đồng hồ `clock` về ~10 Hz. Đo thực tế sau sửa: 175 lần dịch kim phát trên 1.400 đoạn chỉ còn **`0.49 ms/khung` (nhanh hơn ~940×)**.
+  - `app/desktop.py`: thêm `_poll_jobs()` tạm bỏ qua vòng quét 1 giây khi hàng đợi rảnh và đang phát video; tiết lưu `video_position_changed` chỉ cập nhật chữ đồng hồ theo từng giây và thanh trượt mỗi 200 ms.
+  - `core/video_encoder.py`: bổ sung `-g 60` (keyframe mỗi ~2 giây ở 30fps) cho `h264_mf`, `h264_nvenc`, `libx264` để tua và phát mượt hơn.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_timeline_ui.py tests/test_video_encoder.py`: **7 passed in 0.38s**.
+  - `python scripts/gui_smoke.py`: đạt.
+
+## Khôi phục độ nét video ngang bản gốc (`libx264 veryfast -crf 19` + ảnh poster Full HD) — 2026-12-15
+
+- Đo trực tiếp độ nét (SSIM) trên 10 giây video 1080p thực tế (`1b031e59b4/source.mp4`):
+  - `h264_mf 1200k`: SSIM `0.9688` (**`15.05 dB`** — mất gần 4 dB độ nét, hình bị mờ rõ rệt).
+  - `h264_mf 3500k`: SSIM `0.9819` (`17.43 dB`) nhưng phình tới `1,81 GB` cho 63 phút.
+  - **`libx264 -preset veryfast -crf 19`**: SSIM **`0.9873` (`18.97 dB` — gần như không phân biệt được với bản gốc)**, tốc độ `4.52s` (~2,2× thời gian thực), dung lượng hình 63 phút gọn khoảng **`~1,06 GB`** (nhẹ gần bằng 1/2 so với `h264_mf 3500k` nhưng nét hơn hẳn).
+- Cách sửa (lưu cục bộ, chưa push):
+  - `core/video_encoder.py`: bỏ tự chọn `h264_mf` vốn nén kém hiệu quả; ưu tiên #1 là `h264_nvenc -cq 20` (khi driver NVIDIA >= 610.00), dự phòng mặc định là **`libx264 -preset veryfast -crf 19 -g 60`** (vừa sắc nét ngang bản gốc, vừa giữ dung lượng gọn với FLAC lossless audio, vừa nhanh hơn 2× so với `medium` cũ).
+  - `app/desktop.py`: nâng độ phân giải ảnh xem trước tĩnh `request_poster` từ `960×540` lên **`1920×1080`** để khung hình lúc tạm dừng cũng sắc nét chuẩn Full HD.
+- Kiểm thử:
+  - `python -m compileall -q app core providers storage utils workers tests scripts main.py`: thoát mã 0.
+  - `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_region_subtitles.py tests/test_video_export.py`: **30 passed in 38.84s**.
+
+## Khôi phục đúng mức nén nét nguyên bản `-crf 18` (`libx264 -preset fast -crf 18`) — 2026-12-15
+
+- Benchmark `libx264` ở đúng mức **`-crf 18`** ban đầu trên 10s video 1080p (`1b031e59b4/source.mp4`):
+  - `veryfast -crf 18`: `1.65s`, `1,175 MB/63m`, SSIM `0.9877 (19.10 dB)`.
+  - **`fast -crf 18`**: **`2.47s` (~4× thời gian thực), `1,242 MB/63m`, SSIM `0.9885 (19.40 dB)`** — sát gần như tuyệt đối với `medium -crf 18` nguyên bản (`0.9886 / 19.44 dB`) nhưng nhanh hơn.
+- Cập nhật `core/video_encoder.py` (`libx264 -preset fast -crf 18 -g 60`, NVENC `-cq 18`) và `tests/test_video_encoder.py` (lưu cục bộ, chưa push).
+- Kiểm thử: `compileall` thoát mã `0`; `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_region_subtitles.py`: **24 passed in 14.40s**.
+
+## Tối ưu điểm cân bằng nét/dung lượng cho hoạt hình (`libx264 -preset fast -crf 20 -tune animation`, bỏ `-g 60`) — 2026-12-16
+
+- Đo thực tế 7 cấu hình H.264 trên video 63,5 phút gốc `768 MB` (`1b031e59b4/source.mp4`): bỏ ép keyframe `-g 60` (dùng GOP tự động theo chuyển cảnh của `libx264`) kết hợp `-preset fast -crf 20 -tune animation` giảm dự kiến MP4 từ `~1.332 MB (+73.5%)` xuống còn **`~923 MB (+20.2%)`** (giảm ~410 MB) trong khi giữ độ nét **`SSIM 0.9882 (19.30 dB)`** (chỉ chênh `0.10 dB` so với `crf 18`, mắt thường không phân biệt được) và chạy nhanh ~3,7× thời gian thực (`2.68s` cho 10s).
+- Cập nhật `core/video_encoder.py` (`libx264 -preset fast -crf 20 -tune animation`, `h264_nvenc -cq 20`, bỏ `-g 60`) và `tests/test_video_encoder.py` (lưu cục bộ, chưa push).
+- Kiểm thử: `compileall` thoát mã `0`; `pytest -q -p no:cacheprovider tests/test_video_encoder.py tests/test_region_subtitles.py tests/test_video_export.py`: **30 passed in 18.34s**.
+
+## Khắc phục chữ phụ đề bị thu nhỏ so với cỡ chữ đã chọn (`core/region_subtitles.py`) — 2026-12-16
+
+- Chẩn đoán nguyên nhân trên 5 video gần nhất (đều chọn cỡ chữ `60`, vùng cao `12–13.5%` = `130–150 px`, nhưng file ASS thực tế bị ép xuống `35–43`):
+  1. **Lệch phép đo Pillow so với `libass`**: `libass` quy đổi `\fs` theo tổng `ascent + descent` thay vì khung EM như Pillow. Đo thực tế qua FFmpeg trên 4 phông Windows (`Arial`, `Segoe UI`, `Tahoma`, `Times New Roman`) cho thấy Pillow trước đó phóng đại chiều cao/rộng thêm **+20% (Arial) đến +59% (Segoe UI)**, khiến app tưởng 2 dòng `\fs60` cần `144–170 px` trong khi `libass` chỉ vẽ `107–120 px`.
+  2. **Một vài câu dài bất thường kéo nhỏ cả video**: Các câu dài ~170–202 ký tự (5–6 giây) phải xuống 3 dòng, kéo `uniform_size` của toàn bộ 1.000–1.400 câu còn lại xuống `35–38`. Ngoài ra, một câu lỗi lặp siêu ngắn (`198 ký tự / 140 ms`) cũng kéo tụt cỡ chữ của toàn bộ 1.371 câu bình thường.
+- Cách sửa (lưu cục bộ, chưa push):
+  - `core/region_subtitles.py`:
+    - Bổ sung `_ass_width_scale` quy đổi đúng theo phép vẽ thực tế của `libass` (kèm biên an toàn `+3%` ngang và `8 px` dọc — đã xác minh qua FFmpeg với đầy đủ dấu tiếng Việt `Ạ Ệ Ộ Ử Ẫ Ễ Ỗ Ữ g y p q` + viền 2px không bị cắt mép).
+    - Tự động tách câu dài theo thời gian (`_split_words_balanced` / `_split_timings`, tối thiểu `750 ms`/đoạn, ưu tiên ngắt đúng dấu câu) thay vì ép nhỏ cỡ chữ toàn video.
+    - Không để câu lỗi mật độ phi thực tế (`>60 ký tự/giây` ở video `>10` câu) kéo tụt cỡ chữ chung; câu đó vẫn tự co gọn an toàn bên trong vùng clip.
+    - Tối ưu `_wrap_lines` theo O(W) giúp dựng ASS cho 1.466 câu chỉ còn `~1.6s`.
+  - `tests/test_region_subtitles.py`: cập nhật và bổ sung kiểm thử tách câu dài giữ nguyên cỡ đồng đều `60`, câu ngắn không tách vẫn co đồng đều, và chống câu outlier siêu ngắn kéo nhỏ cả video.
+- Kết quả đo trên 5 video thực tế (đều đặt cỡ chữ `60`):
+  - `6256c942a8`: `35` → **`60`** (`1.457/1.459` đoạn, tăng **+71%**).
+  - `1b031e59b4`: `36` → **`60`** (`1.534/1.535` đoạn, tăng **+67%**).
+  - `f0b42e0048`: `43` → **`60`** (`100%`, tăng **+40%**).
+  - `8bb48d7a1d`: `38` → **`60`** (`100%`, tăng **+58%**).
+  - `ff460608b9`: `47..60` → **`60`** (`100%` đồng đều).
+- Kiểm thử: `compileall` thoát mã `0`; `pytest -q -p no:cacheprovider tests/test_region_subtitles.py tests/test_channel_tag.py tests/test_automatic.py -k "not test_gui_recovers"`: **45 passed in 125.57s**.
+
+
+## Tối ưu toàn dự án: tốc độ, chống phồng dung lượng, giao diện từng bước — 2026-12-16
+
+Kế hoạch đã duyệt: `optimization_plan.md` (người dùng đồng ý: xóa thư mục test/QA, xóa preview mồ côi, refactor dần giao diện, gỡ thuyết minh kiểu cũ). Không gọi API trả phí, không `git push`.
+
+### Dọn dữ liệu đã duyệt
+- Đã xóa preview mồ côi `1b031e59b4…captions-7d1c96b6.preview.mkv` (1,10 GB), thư mục job mồ côi `208e9fe6…` và phần lớn thư mục test/QA trong `.studio` — tổng **3,74 GB**.
+- **Trở ngại:** 84 thư mục `pytest-*`, `c-*`, `d-*`, `e-*`… báo `Access is denied` (ACL do sandbox cũ tạo, kể cả `icacls` không đọc được). Không thay quyền/takeown; người dùng có thể tự xóa bằng Explorer (quyền admin).
+
+### Tốc độ xử lý
+- `utils/common.py`: `sha256` ghi nhớ theo (đường dẫn, size, mtime_ns, ctime_ns, inode) cho file ≥ 8 MB; `copy_atomic` tính hash trong lúc copy, kiểm tra dung lượng mỗi 64 MB thay vì mỗi 1 MB. `core/pipeline.py` bỏ hash/probe lặp khi nhập/xuất.
+- `core/audio_mix.py`, `core/ducking.py`, `core/srt_narration.py`: đo peak/clipping/RMS bằng NumPy thay vòng lặp Python từng sample.
+- `workers/speech.py`: Whisper nạp lười (chỉ khi có chunk chưa cache hoặc auto-fix cần) → resume không tốn RAM/VRAM.
+- `core/incremental_translation.py`: vẫn lưu cache từng đoạn ngay, nhưng file `translation.partial.json` chỉ ghi lại tối đa mỗi 1,5 s (luôn ghi khi kết thúc/hủy/lỗi); worker chỉ copy bản export khi file thật sự được ghi.
+- `core/ocr_subtitles.py`: `direct_seek=True` (dùng cho 12 mẫu dò vùng phụ đề tự động) đọc khung trực tiếp từ video, không giải mã lại cả video thành proxy.
+- `core/narration.py`: bỏ `loudnorm` trùng ở bước TTS (bước trộn đã chuẩn hóa 2 lượt); xóa `audio.bin` thô sau khi giải mã WAV đã xác minh.
+- `core/timeline_narration.py`, `core/import_narration.py`: di chuyển (`os.replace`) preview/âm trộn sang output thay vì copy rồi xóa; dùng lại hash.
+
+### Chống phồng dung lượng
+- `core/speech_pipeline.py`: job mới không tách giọng không còn tạo `original_audio.wav` (~600 MB/giờ); STT đọc thẳng từ nguồn. Job cũ giữ đường cũ để cache hợp lệ.
+- Không còn copy `timeline.wav`/`imported-*.wav` ra `output/audio` (bản trong workspace là artifact `tts`); xóa input/decoded của file thuyết minh nhập sau khi căn timeline.
+- `storage/repository.py`: ảnh chụp an toàn khi nhận diện/dịch lại chỉ lưu JSON/SRT, giữ 3 bản mới nhất.
+- `storage/cleanup.py`: `prune_job_previews` ghi file bị khóa vào `pending-deletes.json` và xóa lại khi khởi động; `scan_cleanable_temp` mở rộng (audio.bin, media trong history, input/decoded import, input Demucs, `original_audio.wav` sau khi có transcript, bản trùng trong output/audio); `startup_sweep` chạy 2,5 s sau khi mở app: thư mục job không có trong DB, file output của job đã xóa, `.part` cũ >1 giờ (chỉ tên do app tạo). Không bao giờ xóa video nguồn, video đã xuất, cache AI33, cache dịch.
+- Quét chỉ-đọc trên dữ liệu thật: lần mở app tới sẽ tự dọn **~3,12 GB** (2,61 GB `original_audio.wav`, 0,26 GB `timeline.wav` trùng, 0,1 GB preview trong history, 48 MB `audio.bin`…).
+
+### Gỡ code chết, sửa lỗi
+- Gỡ thuyết minh “liên tục” và “từng đoạn” (`run_timeline`, `fit_segment`, `write_timeline`, nhánh continuous). Job cũ dùng kiểu này báo `tts_mode_legacy` và hướng dẫn tạo lại giọng theo SRT.
+- Sửa lỗi `enter_draft_mode` không tồn tại khi xóa task cuối cùng.
+- Sửa ký tự `&` bị Qt hiểu là phím tắt (“Dọn preview _file tạm”).
+
+### Giao diện từng bước
+- Bảng phải của task: thẻ TRẠNG THÁI + thanh bước **1 Nhận diện lời thoại → 2 Dịch và duyệt → 3 Giọng thuyết minh → 4 Phụ đề và tagname → 5 Xuất và đăng YouTube**; mỗi bước một trang, hiện “· xong / · đang chạy”, tự mở bước tiếp theo khi chọn task. Xử lý tự động vẫn ghim phía trên.
+- Trang Xuất có nút Xuất MP4, SEO YouTube, mở thư mục, dọn preview (đồng bộ trạng thái bật/tắt với nút trên thanh trên).
+- Stylesheet tách sang `app/theme.py`.
+- Giữ nguyên tên widget/handler nên không mất chức năng. Cài đặt chung vẫn ở tab “Cài đặt” bên phải (chưa tách thành hộp thoại riêng để không phá các luồng cài đặt theo job).
+
+### Kiểm thử
+- Test mới/cập nhật: chuyển test thuyết minh cũ sang SRT (`tests/test_srt_narration.py`, `tests/test_narration.py`, bỏ `tests/test_timeline_narration.py`), `startup_sweep`, cache hash, OCR direct seek, GUI sau khi xuất tự dọn preview.
+- Kết quả chạy cuối: `compileall` thoát mã 0; `pytest -q -p no:cacheprovider tests` (chạy ngoài sandbox vì QtMultimedia crash `0xc0000008` trong sandbox): **340 passed in 198.10s**; `scripts/gui_smoke.py`: đạt, đã xem ảnh `caption-options.png`/`workbench-revised.png`.
+- Chưa đo: thời gian xử lý end-to-end trên video 1 giờ sau tối ưu (cần chạy thật với AI33/dịch cloud có phí).
+
+
+## Cỡ chữ phụ đề = cỡ chữ thật (EM) như Word/CapCut — 2026-12-16
+
+- Phản hồi: chọn cỡ 60 nhưng chữ vẫn nhỏ. Kiểm tra: 3 bản sửa gần nhất được chèn lúc 10:42 sáng 16/12 và 15/12, **trước** bản sửa cỡ chữ đồng đều, nên file `captions.ass` vẫn là `\fs35/36/43`.
+- Nguyên nhân thứ hai: `libass` hiểu `\fs` là chiều cao dòng (ascent + descent), nên `\fs60` chỉ vẽ ra chữ cỡ ~53 px (Arial) hoặc ~44 px (Segoe UI) so với cỡ 60 trong Word/CapCut.
+- Sửa `core/region_subtitles.py`: cỡ người dùng chọn giờ là cỡ chữ thật; ghi `\fs = ascent + descent` của phông tại cỡ đó (Arial 60 → `\fs68`, Segoe UI 60 → `\fs81`). Đo bằng FFmpeg: chiều rộng chữ libass 442 px so với Pillow 60 px là 440 px (Arial), 444/444 (Segoe UI). Tính vừa vùng theo chiều cao dòng thật.
+- Đo trên dữ liệu thật (cỡ 60, Arial): `6256c942a8` và `f0b42e0048` (vùng cao 13,5%) đạt cỡ 60 thật; `1b031e59b4` (12,4%) và `8bb48d7a1d` (12%) tự giảm còn ~56 và ~54 vì vùng chỉ vừa 1 dòng cỡ 60.
+- Kiểm thử: `pytest tests/test_region_subtitles.py tests/test_channel_tag.py tests/test_automatic.py tests/test_srt_narration.py tests/test_import_narration.py -k "not drag and not gui"`: **62 passed**.
+
+
+## Chèn phụ đề nhanh hơn: `libx264 -preset faster -crf 20` (bỏ `-tune animation`) — 2026-12-16
+
+- Đo trên 60 s video 1080p thật (`1b031e59b4`, từ phút 10), cùng bộ lọc làm mờ vùng + chèn ASS. Máy đang có tải khác nên thời gian dao động; mỗi cấu hình chạy 3 lần:
+  - Cũ `fast crf20 tune animation`: median **55,5 s**, 26,2 MB, SSIM so bản tham chiếu 23,78 dB.
+  - **Mới `faster crf20`**: median **16,3 s** (nhanh hơn ~3,4×), **22,6 MB** (nhẹ hơn 14%), SSIM 23,33 dB (−0,45 dB, mắt thường không phân biệt).
+  - `veryfast crf19/20 animation`: median ~31 s, nặng hoặc kém nét hơn.
+  - Intel QSV `global_quality 21`: 30,6 s, 30,9 MB, SSIM 21,53 dB (mờ hơn). AMD AMF và NVENC không chạy được trên máy này (lỗi -22).
+- Nguyên nhân chậm: `-tune animation` nhân đôi số khung tham chiếu, làm libx264 chậm rõ trên video dài.
+- Sửa `core/video_encoder.py` (`CPU_X264_ARGS`) và `tests/test_video_encoder.py`. NVENC vẫn được ưu tiên nếu driver hỗ trợ.
+- Kiểm thử: `pytest tests/test_video_encoder.py tests/test_region_subtitles.py tests/test_video_export.py tests/test_channel_tag.py -k "not drag and not gui"`: **32 passed**.
+
+
+## Giữ lại phụ đề khi thêm thuyết minh + ghép nhanh không mã hóa lại (`-c:v copy`) — 2026-12-16
+
+- Nguyên nhân: `core/timeline_narration.py:finish_timeline` (được `core/srt_narration.py:run_srt` gọi khi tạo thuyết minh AI33) ghép `source.mp4` chưa có phụ đề với `dubbed_audio.wav`, rồi gọi `prune_job_previews` xóa mất file `captions-*.preview.mkv` đã dựng trước đó và không gọi `reapply_visuals`.
+- Cách sửa (lưu cục bộ, chưa push):
+  - `core/region_subtitles.py`: bổ sung `has_active_visuals` và `_reusable_captioned_video`. Khi hình phụ đề/tagname (`source_hash`, `translation_hash`, thông số phụ đề, `channel_tag`) không đổi so với `region-subtitles/report.json` và file preview cũ còn nguyên vẹn, `run_region_subtitles` chỉ ghép lại luồng hình sẵn có (`-c:v copy`) với âm thanh mới trong vài giây thay vì mã hóa lại toàn bộ video.
+  - `core/timeline_narration.py`, `core/remix.py`, `core/import_narration.py`: giữ nguyên file preview có phụ đề trước khi chạy `reapply_visuals` và tự động gọi `reapply_visuals` ngay sau khi tạo giọng AI33 / trộn lại / nhập file giọng ngoài (trừ khi đang ở bước `narration` của chế độ tự động vì bước `subtitles` sẽ chạy kế tiếp).
+  - `tests/test_srt_narration.py`: bổ sung `test_adding_narration_preserves_existing_subtitles_via_fast_video_copy` xác minh giữ phụ đề và `video_encoder == "copy"`.
+- Kiểm thử: `pytest -q -p no:cacheprovider tests/test_srt_narration.py tests/test_import_narration.py tests/test_region_subtitles.py -k "not drag and not gui"`: **41 passed**.
+
+
+## Giảm số lần gọi API dịch ~8 lần (nhóm 40 đoạn/lượt) — 2026-12-17
+
+- Phản hồi: dịch bằng Gemini API hay hết hạn mức. Task `c3d298ecdc` dừng với `provider_quota` (HTTP 429), đã dịch 2.400/2.490 đoạn.
+- Nguyên nhân: hạn mức miễn phí tính theo số request/phút và /ngày; mặc định cũ 5 đoạn/request làm video ~1.400 đoạn tốn ~280 request.
+- Sửa mặc định (lưu cục bộ, chưa push): `batch_size` 5→**40**, `max_words` 300→**3000**, `max_chars` 2000→**8000**, `max_request_chars` 16000→**32000**, `max_output_tokens` 4096→**8192** (`core/incremental_translation.py`, `app/views.py`, `app/desktop.py`, `app/cli.py`). Cache từng đoạn không phụ thuộc giới hạn nhóm nên phần đã dịch vẫn được dùng lại; phản hồi bị cắt vẫn tự chia đôi nhóm như trước.
+- Đã cập nhật `.studio/settings.json` và áp dụng `change_translation_limits` cho job dừng `c3d298ecdc` (90 đoạn còn lại ≈ 3 request thay vì ~18). Không gọi API trong lượt này.
+- Kiểm thử: `pytest tests/test_incremental_translation.py tests/test_translation_settings.py tests/test_translation_worker_progress.py tests/test_translation_quality.py tests/test_approximate_translation.py tests/test_segments_translation.py`: **61 passed**. Chưa đo trên API thật.
+
+
+## Xem trước vùng che khi chọn “Dải đen trên / dưới” — 2026-12-17
+
+- Yêu cầu: khi chọn kiểu che “Dải đen trên / dưới”, hiển thị trên video vùng sẽ bị che.
+- `app/workbench.py` (`VideoPoster.setBandPreview`, `_paint_bands`): vẽ dải đen trên và dưới (đen mờ 85%, viền nét đứt cam, nhãn “Dải đen trên · 6%”, “Dải đen dưới · vùng đặt phụ đề · 14%”) cùng một câu phụ đề mẫu ở đúng cỡ chữ đã chọn (quy đổi từ 1080p theo khung đang hiển thị).
+- `app/desktop.py` (`update_band_preview`): cập nhật ngay khi đổi kiểu che, chỉnh % dải trên/dưới hoặc cỡ chữ; tự chuyển khung hình sang ảnh tĩnh nếu video đang dừng; lấy câu mẫu từ bản dịch hiện có. Tắt khi chọn kiểu khác. Không đổi cách render thật.
+- Kiểm thử: ảnh chụp offscreen trên khung hình thật của task `c3d298ecdc`; `pytest tests/test_gui.py tests/test_region_subtitles.py -k "gui or drag or band"`: **52 passed**; `scripts/gui_smoke.py`: đạt.

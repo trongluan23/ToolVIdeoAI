@@ -196,90 +196,230 @@ def reconcile(rows, evidence):
     return validate_segments(output), report
 
 
-def refine(video, rows, directory, token, progress=lambda event: None, *, engine=None):
-    import cv2
+def _valid_cached_item(value):
+    return value is None or (isinstance(value, dict) and isinstance(value.get("text"), str) and 0 <= value.get("score", -1) <= 1)
+
+
+def _load_frame_cache(cache_dir):
+    import json
+    cache = {}
+    bundle = cache_dir / "frames-cache.json"
+    if bundle.is_file():
+        try:
+            raw = json.loads(bundle.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if _valid_cached_item(v):
+                        cache[str(k)] = v
+        except (ValueError, OSError):
+            pass
+    return cache
+
+
+def _read_legacy_frame(cache_dir, ms):
+    import json
+    path = cache_dir / f"{ms}.json"
+    if not path.is_file():
+        return False, None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if _valid_cached_item(value):
+            return True, value
+    except (ValueError, TypeError, AttributeError, OSError):
+        pass
+    return False, None
+
+
+def refine(video, rows, directory, token, progress=lambda event: None, *, engine=None, cache_dir=None, direct_seek=False):
+    import cv2, json, os
+    from concurrent.futures import ThreadPoolExecutor
     video, directory = Path(video), Path(directory)
+    cache_root = Path(cache_dir) if cache_dir is not None else directory
     if not video.is_file():
         raise StudioError("ocr_source", "Không tìm thấy video nguồn để đối chiếu OCR.")
     rows = validate_segments(rows)
     cv2.setNumThreads(1)
     models = model_paths() if engine is None else {}
-    if engine is None:
-        from rapidocr import RapidOCR
-        engine = RapidOCR(params={**{f"{key}.model_path": str(path) for key,path in models.items()},
-            "Det.limit_type": "max", "Det.limit_side_len": 960, "Global.log_level": "error",
-            "EngineConfig.onnxruntime.intra_op_num_threads": 2,
-            "EngineConfig.onnxruntime.inter_op_num_threads": 1})
     signature = config_hash({"video": sha256(video, token), "policy": POLICY,
-                             "models": {key:sha256(p,token) for key,p in models.items()}})
-    cache = directory / "ocr-frames" / signature
+                             "models": {key: sha256(p, token) for key, p in models.items()}})
+    cache = cache_root / "ocr-frames" / signature
     cache.mkdir(parents=True, exist_ok=True)
-    # Decode the source once. An intra-only, six-fps subtitle strip avoids
-    # repeatedly decoding long GOPs for every OCR sample on Windows.
     proxy = cache / "subtitle-strip.avi"
     marker = cache / "proxy.json"
-    import json
-    proxy_valid = False
-    if proxy.is_file() and marker.is_file():
-        try:
-            proxy_valid = json.loads(marker.read_text(encoding="utf-8")).get("sha256") == sha256(proxy,token)
-        except (ValueError, OSError):
-            pass
-    if not proxy_valid:
-        from workers.process import run_process
-        from core.media import check_space
-        from utils.config import Limits
-        check_space(directory,Limits())
-        partial = cache / "subtitle-strip.partial.avi"
-        progress({"stage":"ocr", "message":"Chuẩn bị dải phụ đề để đối chiếu"})
-        try:
-            run_process(["ffmpeg","-v","error","-y","-i",str(video),"-an","-vf",
-                "fps=6,crop=iw*0.93:ih*0.30:iw*0.04:ih*0.68,scale=960:-2",
-                "-c:v","mjpeg","-q:v","2","-threads","2",str(partial)], token, timeout=1800)
-            token.check()
-            partial.replace(proxy)
-            atomic_json(marker,{"sha256":sha256(proxy,token)})
-        finally:
-            partial.unlink(missing_ok=True)
-    capture = cv2.VideoCapture(str(proxy))
-    if not capture.isOpened():
-        capture.release()
-        raise StudioError("ocr_video", "Không mở được video để đọc phụ đề gốc.")
-    evidence = []
-    try:
-        for i, row in enumerate(rows):
-            samples = []
-            for fraction in (.25, .5, .75):
+
+    frame_cache = _load_frame_cache(cache)
+    dirty_since_flush = 0
+    bundle_path = cache / "frames-cache.json"
+
+    def flush_cache():
+        nonlocal dirty_since_flush
+        if dirty_since_flush:
+            atomic_json(bundle_path, frame_cache)
+            dirty_since_flush = 0
+
+    def frame_spec(row, fraction):
+        requested = row["start_ms"] + fraction * (row["end_ms"] - row["start_ms"])
+        frame_index = max(0, round(requested * 6 / 1000))
+        return frame_index, round(frame_index * 1000 / 6)
+
+    def _preload_cached(specs):
+        nonlocal dirty_since_flush
+        missing_any = False
+        for _, ms in specs:
+            key = str(ms)
+            if key in frame_cache:
+                continue
+            ok_legacy, legacy_val = _read_legacy_frame(cache, ms)
+            if ok_legacy:
+                frame_cache[key] = legacy_val
+                dirty_since_flush += 1
+            else:
+                missing_any = True
+        return not missing_any
+
+    # Check whether every required frame is already cached before spawning FFmpeg or loading RapidOCR.
+    all_cached = True
+    for r in rows:
+        s1, s2 = frame_spec(r, .25), frame_spec(r, .75)
+        if not _preload_cached((s1, s2)):
+            all_cached = False; break
+        if consensus([(s1[1], frame_cache[str(s1[1])]), (s2[1], frame_cache[str(s2[1])])]) is None:
+            if not _preload_cached((frame_spec(r, .5),)):
+                all_cached = False; break
+
+    capture = None
+    direct = False
+    engines, workers = [], 1
+    completed_cleanly = False
+    if not all_cached:
+        if engine is None:
+            from rapidocr import RapidOCR
+            workers = min(3, max(1, (os.cpu_count() or 4) // 4))
+            intra = 2 if workers > 1 else min(6, max(2, (os.cpu_count() or 4) // 2))
+            engines = [RapidOCR(params={**{f"{key}.model_path": str(path) for key, path in models.items()},
+                "Det.limit_type": "max", "Det.limit_side_len": 640, "Global.log_level": "error",
+                "EngineConfig.onnxruntime.intra_op_num_threads": intra,
+                "EngineConfig.onnxruntime.inter_op_num_threads": 1}) for _ in range(workers)]
+        else:
+            engines = [engine]
+        proxy_valid = False
+        if proxy.is_file() and marker.is_file():
+            try:
+                proxy_valid = json.loads(marker.read_text(encoding="utf-8")).get("sha256") == sha256(proxy, token)
+            except (ValueError, OSError):
+                pass
+        # A handful of sample rows (automatic style/region detection) seek the source directly
+        # instead of decoding the whole video into a proxy strip again.
+        direct = direct_seek and not proxy_valid and len(rows) <= 30
+        if not proxy_valid and not direct:
+            from workers.process import run_process
+            from core.media import check_space
+            from utils.config import Limits
+            check_space(cache_root, Limits())
+            partial = cache / "subtitle-strip.partial.avi"
+            progress({"stage": "ocr", "message": "Chuẩn bị dải phụ đề để đối chiếu"})
+            try:
+                run_process(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-an", "-vf",
+                    "fps=6,crop=iw*0.93:ih*0.30:iw*0.04:ih*0.68,scale=640:-2",
+                    "-c:v", "mjpeg", "-q:v", "3", "-threads", "0", str(partial)], token, timeout=1800)
                 token.check()
-                requested = row["start_ms"] + fraction*(row["end_ms"]-row["start_ms"])
-                frame_index = max(0, round(requested*6/1000))
-                ms = round(frame_index*1000/6)
-                path = cache / f"{ms}.json"
-                value = None
-                if path.is_file():
-                    import json
-                    try:
-                        value = json.loads(path.read_text(encoding="utf-8"))
-                        if value is not None and (not isinstance(value.get("text"),str) or not 0 <= value.get("score",-1) <= 1):
-                            raise ValueError()
-                        samples.append((ms, value)); continue
-                    except (ValueError, TypeError, AttributeError):
-                        pass
-                capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-                ok, frame = capture.read()
-                if ok:
-                    image = frame
-                    result = engine(image, use_cls=False)
-                    value = select_line(result, image.shape[1], image.shape[0])
-                    atomic_json(path, value)
-                samples.append((ms, value))
-            agreed=consensus(samples)
-            if agreed:
-                agreed={**agreed,"sample_ms":next(ms for ms,item in samples if item==agreed)}
-            evidence.append(agreed)
-            progress({"stage": "ocr", "completed": i+1, "total": len(rows)})
+                partial.replace(proxy)
+                atomic_json(marker, {"sha256": sha256(proxy, token)})
+            finally:
+                partial.unlink(missing_ok=True)
+        capture = cv2.VideoCapture(str(video if direct else proxy))
+        if not capture.isOpened():
+            capture.release()
+            raise StudioError("ocr_video", "Không mở được video để đọc phụ đề gốc.")
+
+    def read_frame(frame_index, ms):
+        if not direct:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+            ok, frame = capture.read()
+            return frame if ok else None
+        capture.set(cv2.CAP_PROP_POS_MSEC, ms)
+        ok, frame = capture.read()
+        if not ok:
+            return None
+        # Same crop/scale as the proxy strip filter.
+        h, w = frame.shape[:2]
+        x0, y0, cw, ch = int(w * .04), int(h * .68), int(w * .93), int(h * .30)
+        strip = frame[y0:y0 + ch, x0:x0 + cw]
+        return cv2.resize(strip, (640, max(2, round(640 * strip.shape[0] / max(1, strip.shape[1]) / 2) * 2)), interpolation=cv2.INTER_AREA)
+
+    def resolve_frames(specs, pool):
+        nonlocal dirty_since_flush
+        missing = {}
+        for frame_index, ms in specs:
+            key = str(ms)
+            if key in frame_cache:
+                continue
+            ok_legacy, legacy_val = _read_legacy_frame(cache, ms)
+            if ok_legacy:
+                frame_cache[key] = legacy_val
+                dirty_since_flush += 1
+                continue
+            if key not in missing:
+                token.check()
+                missing[key] = read_frame(frame_index, ms)
+        if not missing:
+            return
+        items = list(missing.items())
+        def infer(idx_item):
+            idx, (key, image) = idx_item
+            if image is None:
+                return key, None
+            res = engines[idx % len(engines)](image, use_cls=False)
+            return key, select_line(res, image.shape[1], image.shape[0])
+        results = list(pool.map(infer, enumerate(items))) if pool is not None and len(items) > 1 else [infer(x) for x in enumerate(items)]
+        for key, value in results:
+            frame_cache[key] = value
+            dirty_since_flush += 1
+
+    evidence = []
+    batch_size = 12
+    try:
+        pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 and not all_cached else None
+        try:
+            for start in range(0, len(rows), batch_size):
+                token.check()
+                chunk = rows[start:start + batch_size]
+                primary = [(frame_spec(r, .25), frame_spec(r, .75)) for r in chunk]
+                resolve_frames([sp for pair in primary for sp in pair], pool)
+                tie_specs = []
+                row_samples = []
+                for r, (s1, s2) in zip(chunk, primary):
+                    samples = [(s1[1], frame_cache[str(s1[1])]), (s2[1], frame_cache[str(s2[1])])]
+                    if consensus(samples) is None:
+                        s_mid = frame_spec(r, .5)
+                        tie_specs.append(s_mid)
+                        row_samples.append((samples, s_mid))
+                    else:
+                        row_samples.append((samples, None))
+                if tie_specs:
+                    resolve_frames(tie_specs, pool)
+                for samples, s_mid in row_samples:
+                    if s_mid is not None:
+                        samples.insert(1, (s_mid[1], frame_cache[str(s_mid[1])]))
+                    agreed = consensus(samples)
+                    if agreed:
+                        agreed = {**agreed, "sample_ms": next(ms for ms, item in samples if item == agreed)}
+                    evidence.append(agreed)
+                if dirty_since_flush >= 30:
+                    flush_cache()
+                progress({"stage": "ocr", "completed": min(len(rows), start + len(chunk)), "total": len(rows)})
+            completed_cleanly = True
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
     finally:
-        capture.release()
+        flush_cache()
+        if capture is not None:
+            capture.release()
+        # Once all frames are cached in frames-cache.json, remove the 350-400MB proxy AVI to avoid disk bloat.
+        if completed_cleanly:
+            proxy.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
     token.check()
     result, report = reconcile(rows, evidence)
     report.update(source_hash=signature, input_rows=len(rows), output_rows=len(result))

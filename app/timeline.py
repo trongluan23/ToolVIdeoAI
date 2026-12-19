@@ -1,7 +1,7 @@
 """Read-only media timeline. All clips represent saved segment timestamps."""
-import math
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+import math, time
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget
 
 
@@ -13,15 +13,16 @@ def timecode(ms):
 
 class TimelineCanvas(QWidget):
     seekRequested, segmentSelected, segmentActivated, togglePlayback = Signal(int), Signal(int), Signal(int), Signal()
-    LEFT, TOP, HEIGHT = 114, 30, 48
-    TRACKS = (("V1", "Video", "#3b6fa3", "#161b25"), ("S1", "Lời thoại", "#72539e", "#191f2b"), ("A1", "Giọng đọc", "#267a6f", "#161b25"))
+    LEFT, TOP, HEIGHT = 108, 28, 42
+    TRACKS = (("V1", "Video", "#2563eb", "#ffffff"), ("S1", "Lời thoại", "#7c3aed", "#f8fafc"), ("A1", "Giọng đọc", "#0d9488", "#ffffff"))
 
     def __init__(self):
         super().__init__()
         self.duration = self.position = self.selected = 0
         self.rows, self.voices, self.name, self.external_voice = [], {}, "", None
         self.zoom, self.viewport_width, self.hovered_row, self.scrubbing = 1, 600, None, False
-        self.setMinimumHeight(184)
+        self._bg_cache, self._bg_key, self._last_playhead_x = None, None, -1
+        self.setMinimumHeight(158)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Timeline video. Mũi tên để tua, Enter để mở lời thoại, Space để phát.")
@@ -56,28 +57,28 @@ class TimelineCanvas(QWidget):
     def clip_rect(self, start, end, track):
         return QRectF(self.x(start), self.TOP + track * self.HEIGHT + 7, max(2, self.x(end) - self.x(start) - 2), self.HEIGHT - 14)
 
-    def paintEvent(self, event):
-        p = QPainter(self)
+    def _paint_static(self, p, visible):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor("#10141c"))
-        visible = event.rect()
-        p.fillRect(0, 0, self.width(), self.TOP, QColor("#141923"))
-        p.setPen(QColor("#242e3f"))
-        p.drawLine(0, self.TOP - 1, self.width(), self.TOP - 1)
+        p.fillRect(visible, QColor("#f8fafc"))
+        p.fillRect(visible.left(), 0, visible.width(), self.TOP, QColor("#f1f5fb"))
+        p.setPen(QColor("#cbd5e1"))
+        p.drawLine(visible.left(), self.TOP - 1, visible.right() + 1, self.TOP - 1)
         badge_font, label_font = QFont(p.font()), QFont(p.font())
         badge_font.setPointSize(8); badge_font.setBold(True); label_font.setPointSize(9)
 
         for track, (code, title, accent, lane_bg) in enumerate(self.TRACKS):
             y = self.TOP + track * self.HEIGHT
-            p.fillRect(0, y, self.width(), self.HEIGHT - 1, QColor(lane_bg))
-            p.setPen(QColor("#202838")); p.drawLine(0, y + self.HEIGHT - 1, self.width(), y + self.HEIGHT - 1)
-            p.fillRect(0, y, self.LEFT, self.HEIGHT - 1, QColor("#141923"))
-            badge = QRectF(10, y + (self.HEIGHT - 20) / 2, 26, 20)
-            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(accent)); p.drawRoundedRect(badge, 4, 4)
-            p.setFont(badge_font); p.setPen(QColor("#f3f7ff")); p.drawText(badge, Qt.AlignmentFlag.AlignCenter, code)
-            p.setFont(label_font); p.setPen(QColor("#b8c5d9"))
-            p.drawText(QRectF(42, y, self.LEFT - 48, self.HEIGHT), Qt.AlignmentFlag.AlignVCenter, title)
-        p.setPen(QColor("#283347")); p.drawLine(self.LEFT - 1, 0, self.LEFT - 1, self.TOP + 3 * self.HEIGHT)
+            p.fillRect(visible.left(), y, visible.width(), self.HEIGHT - 1, QColor(lane_bg))
+            p.setPen(QColor("#e2e8f0")); p.drawLine(visible.left(), y + self.HEIGHT - 1, visible.right() + 1, y + self.HEIGHT - 1)
+            if visible.left() < self.LEFT:
+                p.fillRect(0, y, self.LEFT, self.HEIGHT - 1, QColor("#f8fafc"))
+                badge = QRectF(10, y + (self.HEIGHT - 20) / 2, 26, 20)
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(accent)); p.drawRoundedRect(badge, 5, 5)
+                p.setFont(badge_font); p.setPen(QColor("#ffffff")); p.drawText(badge, Qt.AlignmentFlag.AlignCenter, code)
+                p.setFont(label_font); p.setPen(QColor("#1e293b"))
+                p.drawText(QRectF(42, y, self.LEFT - 48, self.HEIGHT), Qt.AlignmentFlag.AlignVCenter, title)
+        if visible.left() <= self.LEFT <= visible.right() + 1:
+            p.setPen(QColor("#cbd5e1")); p.drawLine(self.LEFT - 1, 0, self.LEFT - 1, self.TOP + 3 * self.HEIGHT)
 
         per_tick = self.end() / max(1, (self.width() - self.LEFT - 20) / 92)
         mag = 10 ** math.floor(math.log10(max(1, per_tick)))
@@ -88,11 +89,11 @@ class TimelineCanvas(QWidget):
             x = self.x(ms)
             if x > visible.right() + 90:
                 break
-            p.setPen(QColor("#242e40")); p.drawLine(QPointF(x, self.TOP), QPointF(x, self.TOP + 3 * self.HEIGHT))
-            p.setPen(QColor("#43526a")); p.drawLine(QPointF(x, self.TOP - 7), QPointF(x, self.TOP - 1))
+            p.setPen(QColor("#e2e8f0")); p.drawLine(QPointF(x, self.TOP), QPointF(x, self.TOP + 3 * self.HEIGHT))
+            p.setPen(QColor("#94a3b8")); p.drawLine(QPointF(x, self.TOP - 7), QPointF(x, self.TOP - 1))
             text_x = min(x + 4, self.width() - 56)
             if text_x >= self.LEFT:
-                p.setPen(QColor("#8c9bb3"))
+                p.setPen(QColor("#475569"))
                 p.drawText(QRectF(text_x, 3, 56, 20), Qt.AlignmentFlag.AlignVCenter, timecode(ms)[:-1] if step < 1000 else timecode(ms)[:-4])
         p.setFont(label_font)
 
@@ -100,36 +101,65 @@ class TimelineCanvas(QWidget):
             rect = self.clip_rect(start, end, track)
             if not rect.intersects(QRectF(visible)):
                 return
-            base = QColor(fill).lighter(115) if hovered and not selected else QColor(fill)
+            base = QColor(fill).darker(108) if hovered and not selected else QColor(fill)
             p.setBrush(base)
-            p.setPen(QPen(QColor("#f0f6ff") if selected else QColor(border or base.lighter(125)), 1.8 if selected else 1.0))
-            p.drawRoundedRect(rect, 5, 5)
+            p.setPen(QPen(QColor("#0f172a") if selected else QColor(border or base.darker(115)), 2.0 if selected else 1.0))
+            p.drawRoundedRect(rect, 6, 6)
             if rect.width() > 20:
-                p.save(); p.setClipRect(rect.adjusted(6, 0, -4, 0)); p.setPen(QColor("#f3f7ff"))
+                p.save(); p.setClipRect(rect.adjusted(6, 0, -4, 0)); p.setPen(QColor("#ffffff"))
                 p.drawText(rect.adjusted(8, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter,
                            p.fontMetrics().elidedText(title.replace("\n", " "), Qt.TextElideMode.ElideRight, max(0, int(rect.width() - 12))))
                 p.restore()
 
         if self.name and self.duration:
-            clip(0, self.duration, 0, self.name, "#2d4c73", "#4670a3")
+            clip(0, self.duration, 0, self.name, "#3b82f6", "#2563eb")
+        vis_start = self.ms(max(self.LEFT, visible.left() - 4))
+        vis_end = self.ms(visible.right() + 4)
         for i, row in enumerate(self.rows):
+            if row["end_ms"] < vis_start:
+                continue
+            if row["start_ms"] > vis_end:
+                break
             translated = bool(row.get("translated_text"))
             clip(row["start_ms"], row["end_ms"], 1, row.get("translated_text") or row["source_text"],
-                 "#5c4282" if translated else "#3a4354", "#7f5fb0" if translated else "#526078", i == self.selected, i == self.hovered_row)
+                 "#8b5cf6" if translated else "#64748b", "#7c3aed" if translated else "#475569", i == self.selected, i == self.hovered_row)
             if row["id"] in self.voices:
-                clip(row["start_ms"], self.voices[row["id"]], 2, row.get("translated_text", ""), "#216e64", "#339487", i == self.selected, i == self.hovered_row)
+                clip(row["start_ms"], self.voices[row["id"]], 2, row.get("translated_text", ""), "#14b8a6", "#0d9488", i == self.selected, i == self.hovered_row)
         if self.external_voice:
-            clip(0, self.external_voice[0], 2, self.external_voice[1], "#216e64", "#339487")
-        p.setPen(QColor("#738299"))
+            clip(0, self.external_voice[0], 2, self.external_voice[1], "#14b8a6", "#0d9488")
+        p.setPen(QColor("#94a3b8"))
         for missing, track, hint in ((not self.rows, 1, "Nhận diện lời thoại để hiển thị các đoạn"),
                                      (not self.voices and not self.external_voice, 2, "Chưa có giọng đọc theo đoạn")):
             if missing:
                 p.drawText(QRectF(self.LEFT + 14, self.TOP + track * self.HEIGHT, max(100, self.width() - self.LEFT - 20), self.HEIGHT),
                            Qt.AlignmentFlag.AlignVCenter, hint)
 
+    def paintEvent(self, event):
+        p = QPainter(self)
+        visible = event.rect()
+        if self.width() <= 8192 and self.width() > 0 and self.height() > 0:
+            key = (self.width(), self.height(), self.duration, self.name, id(self.rows), len(self.rows),
+                   id(self.voices), len(self.voices), self.external_voice, self.selected, self.hovered_row)
+            if self._bg_key != key or self._bg_cache is None:
+                dpr = self.devicePixelRatioF()
+                pix = QPixmap(round(self.width() * dpr), round(self.height() * dpr))
+                pix.setDevicePixelRatio(dpr)
+                bp = QPainter(pix)
+                try:
+                    self._paint_static(bp, self.rect())
+                finally:
+                    bp.end()
+                self._bg_cache, self._bg_key = pix, key
+            p.drawPixmap(0, 0, self._bg_cache)
+        else:
+            self._bg_cache, self._bg_key = None, None
+            self._paint_static(p, visible)
+
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         x = self.x(self.position)
-        p.setPen(QPen(QColor("#f5a65b"), 1.8)); p.drawLine(QPointF(x, 22), QPointF(x, self.height()))
-        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#f5a65b"))
+        self._last_playhead_x = round(x)
+        p.setPen(QPen(QColor("#f97316"), 2.0)); p.drawLine(QPointF(x, 22), QPointF(x, self.height()))
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#f97316"))
         p.drawPolygon(QPolygonF([QPointF(x - 6, 15), QPointF(x + 6, 15), QPointF(x, 24)]))
 
     def row_at(self, point):
@@ -194,17 +224,15 @@ class TimelineCanvas(QWidget):
 class TimelinePanel(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(220)
+        self.setMinimumHeight(190)
         layout = QVBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(0)
-        bar = QHBoxLayout(); bar.setContentsMargins(12, 6, 12, 6); bar.setSpacing(10)
+        bar = QHBoxLayout(); bar.setContentsMargins(10, 4, 10, 4); bar.setSpacing(8)
         self.clock = QLabel("00:00.000"); self.clock.setObjectName("timecode")
-        hint = QLabel("Kéo để tua · Bấm đúp đoạn để sửa lời"); hint.setObjectName("muted")
         zoom_title = QLabel("Thu phóng"); zoom_title.setObjectName("muted")
-        self.zoom = QSlider(Qt.Orientation.Horizontal); self.zoom.setRange(1, 32); self.zoom.setMaximumWidth(130); self.zoom.setAccessibleName("Thu phóng timeline")
-        self.zoom_value = QLabel("1×"); self.zoom_value.setObjectName("timecode"); self.zoom_value.setMinimumWidth(26)
+        self.zoom = QSlider(Qt.Orientation.Horizontal); self.zoom.setRange(1, 32); self.zoom.setMaximumWidth(120); self.zoom.setAccessibleName("Thu phóng timeline")
+        self.zoom_value = QLabel("1×"); self.zoom_value.setObjectName("timecode"); self.zoom_value.setMinimumWidth(24)
         fit = QPushButton("Vừa khung"); fit.setObjectName("compactButton"); fit.setCursor(Qt.CursorShape.PointingHandCursor); fit.clicked.connect(lambda: self.zoom.setValue(1))
-        for item in (self.clock, hint): bar.addWidget(item)
-        bar.addStretch()
+        bar.addWidget(self.clock); bar.addStretch()
         for item in (zoom_title, self.zoom, self.zoom_value, fit): bar.addWidget(item)
         layout.addLayout(bar)
         self.canvas, self.scroll = TimelineCanvas(), QScrollArea()
@@ -225,11 +253,20 @@ class TimelinePanel(QWidget):
         super().showEvent(event); self.canvas.update()
 
     def set_position(self, position):
-        self.canvas.position = position; self.clock.setText(timecode(position))
+        self.canvas.position = position
+        now_t = time.monotonic()
+        if position == 0 or now_t - getattr(self, "_last_clock_t", 0.0) >= 0.1:
+            self._last_clock_t = now_t
+            self.clock.setText(timecode(position))
         if self.isVisible():
-            self.canvas.update()
-            if self.canvas.zoom > 1:
-                self.scroll.ensureVisible(round(self.canvas.x(position)), 0, 60, 0)
+            new_x = round(self.canvas.x(position))
+            old_x = self.canvas._last_playhead_x
+            if new_x != old_x:
+                if old_x >= 0:
+                    self.canvas.update(QRect(max(0, old_x - 10), 0, 20, self.canvas.height()))
+                self.canvas.update(QRect(max(0, new_x - 10), 0, 20, self.canvas.height()))
+            if self.canvas.zoom > 1 and new_x != old_x:
+                self.scroll.ensureVisible(new_x, 0, 60, 0)
 
     def set_duration(self, duration):
         self.canvas.duration = max(0, duration)

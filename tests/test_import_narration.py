@@ -53,7 +53,7 @@ def test_import_no_transcript_pad_preview_export_remix(imported_job,tmp_path,mp3
     assert [s['codec_name'] for s in probe(destination,CancellationToken())["streams"]]==["h264","aac"]
     prepare_remix(repo,ws,jid,{**MIX,"ducking_strength":"light"})
     new=run_job(repo,ws,jid,CancellationToken())
-    assert new!=preview and preview.is_file() and len(repo.list())==1
+    assert new!=preview and new.is_file() and not preview.exists() and len(repo.list())==1
 
 
 def test_failed_long_voice_changed_file_and_cancel_keep_previous_preview(imported_job,tmp_path):

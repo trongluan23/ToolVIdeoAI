@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from providers.translation import DEFAULT_MODELS
 
 STATUS_ROLE = Qt.ItemDataRole.UserRole + 1
-STATUS_COLORS = {"revised": "#4fd1a5", "completed": "#4fd1a5", "running": "#58a6ff", "attention": "#f5c15d", "error": "#f08080", "default": "#8fa0b8"}
+STATUS_COLORS = {"revised": "#059669", "completed": "#059669", "running": "#2563eb", "attention": "#d97706", "error": "#dc2626", "default": "#94a3b8"}
 
 
 class TaskRowDelegate(QStyledItemDelegate):
@@ -22,11 +22,11 @@ class TaskRowDelegate(QStyledItemDelegate):
         rect = option.rect.adjusted(4, 3, -2, -3)
         selected, hovered = bool(option.state & QStyle.StateFlag.State_Selected), bool(option.state & QStyle.StateFlag.State_MouseOver)
         if selected:
-            p.setPen(QPen(QColor("#3d6aa3"), 1)); p.setBrush(QColor("#203047")); p.drawRoundedRect(QRectF(rect), 6, 6)
-            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#58a6ff"))
-            p.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 8, 3, max(8, rect.height() - 16)), 1.5, 1.5)
+            p.setPen(QPen(QColor("#60a5fa"), 1)); p.setBrush(QColor("#eff6ff")); p.drawRoundedRect(QRectF(rect), 8, 8)
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#2563eb"))
+            p.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 8, 3.5, max(8, rect.height() - 16)), 1.75, 1.75)
         elif hovered:
-            p.setPen(QPen(QColor("#2a3548"), 1)); p.setBrush(QColor("#1b2230")); p.drawRoundedRect(QRectF(rect), 6, 6)
+            p.setPen(QPen(QColor("#cbd5e1"), 1)); p.setBrush(QColor("#f8fafc")); p.drawRoundedRect(QRectF(rect), 8, 8)
         parts = str(index.data(Qt.ItemDataRole.DisplayRole) or "").split("\n", 1)
         title, subtitle = parts[0], (parts[1] if len(parts) > 1 else "")
         tone = str(index.data(STATUS_ROLE) or "default")
@@ -34,17 +34,17 @@ class TaskRowDelegate(QStyledItemDelegate):
         tf, sf = QFont(option.font), QFont(option.font)
         tf.setWeight(QFont.Weight.DemiBold); sf.setPointSize(max(8, option.font.pointSize() - 1))
         left, width = rect.left() + 11, max(20, rect.width() - 18)
-        p.setFont(tf); p.setPen(QColor("#f1f5fc") if selected else QColor("#dce5f2"))
-        p.drawText(QRectF(left, rect.top() + 6, width, 20), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideMiddle, width))
+        p.setFont(tf); p.setPen(QColor("#0f172a") if selected else QColor("#1e293b"))
+        p.drawText(QRectF(left, rect.top() + 4, width, 19), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideMiddle, width))
         if subtitle:
-            p.setPen(Qt.PenStyle.NoPen); p.setBrush(dot); p.drawEllipse(QRectF(left, rect.top() + 33, 7, 7))
-            p.setFont(sf); p.setPen(dot if tone in ("running", "error", "attention", "revised") else QColor("#92a2b8"))
-            p.drawText(QRectF(left + 12, rect.top() + 27, max(16, width - 13), 18), Qt.AlignmentFlag.AlignVCenter,
-                       p.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, max(16, width - 13)))
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(dot); p.drawEllipse(QRectF(left, rect.top() + 27, 6.5, 6.5))
+            p.setFont(sf); p.setPen(dot if tone in ("running", "error", "attention", "revised") else QColor("#64748b"))
+            p.drawText(QRectF(left + 11, rect.top() + 22, max(16, width - 12), 16), Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, max(16, width - 12)))
         p.restore()
 
     def sizeHint(self, option, index):
-        return QSize(180, 56)
+        return QSize(170, 48)
 
 
 def button(text, callback, primary=False, compact=False):
@@ -85,8 +85,10 @@ def hbox(*items, spacing=6):
     row = QHBoxLayout(); row.setSpacing(spacing)
     for item in items:
         if item is None: row.addStretch()
-        elif isinstance(item, tuple): row.addWidget(item[0], item[1])
-        else: row.addWidget(item)
+        elif isinstance(item, tuple):
+            (row.addWidget if isinstance(item[0], QWidget) else row.addLayout)(item[0], item[1])
+        else:
+            (row.addWidget if isinstance(item, QWidget) else row.addLayout)(item)
     return row
 
 
@@ -184,28 +186,32 @@ def build_project(w):
 
 
 def build_jobs(w):
-    page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(10, 10, 10, 10); layout.setSpacing(8)
+    page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(8, 8, 8, 8); layout.setSpacing(6)
     w.job_count_badge = label("0", "countBadge"); w.job_count_badge.setWordWrap(False); w.job_count_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    layout.addLayout(hbox((label("Thư viện video", "sectionTitle"), 1), w.job_count_badge))
     w.job_filter = combo((("Tất cả", "all"), ("Đang xử lý", "active"), ("Cần xử lý", "attention"), ("Đã hoàn tất", "done"), ("Đã lưu trữ", "archived")))
-    w.job_filter.currentIndexChanged.connect(w.refresh_jobs); layout.addWidget(w.job_filter)
+    w.job_filter.setMaximumWidth(104); w.job_filter.currentIndexChanged.connect(w.refresh_jobs)
+    lib_title = label("Thư viện", "sectionTitle"); lib_title.setWordWrap(False)
+    layout.addLayout(hbox(lib_title, w.job_count_badge, None, w.job_filter, spacing=6))
 
     w.jobs = QTableWidget(0, 5); w.jobs.setObjectName("libraryTable")
     w.jobs.setHorizontalHeaderLabels(["Mã", "Video", "Công việc", "Trạng thái", "Thao tác"])
     for col in (0, 2, 3): w.jobs.setColumnHidden(col, True)
-    w.jobs.horizontalHeader().hide(); w.jobs.verticalHeader().hide(); w.jobs.verticalHeader().setDefaultSectionSize(58)
+    w.jobs.horizontalHeader().hide(); w.jobs.verticalHeader().hide(); w.jobs.verticalHeader().setDefaultSectionSize(50)
     w.jobs.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); w.jobs.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
     w.jobs.setShowGrid(False); w.jobs.setWordWrap(False); w.jobs.setFrameShape(QFrame.Shape.NoFrame); w.jobs.setMouseTracking(True)
     w.jobs.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel); w.jobs.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     w.jobs.setItemDelegateForColumn(1, TaskRowDelegate(w.jobs))
     w.jobs.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-    for col, width in ((0, 90), (3, 175), (4, 34)): w.jobs.setColumnWidth(col, width)
+    for col, width in ((0, 90), (3, 175), (4, 30)): w.jobs.setColumnWidth(col, width)
     w.jobs.itemSelectionChanged.connect(w.show_details); w.jobs.itemDoubleClicked.connect(lambda *_: w.perform_job_action())
     layout.addWidget(w.jobs, 1)
 
-    w.library_empty = label("Chưa có video nào.\nBấm “+ Thêm video” hoặc “Nhập URL” ở thanh trên.", "emptyHint")
+    w.library_empty = label("Chưa có video nào.\nBấm “+ Thêm” hoặc “URL” ở thanh trên.", "emptyHint")
     w.library_empty.setAlignment(Qt.AlignmentFlag.AlignCenter); layout.addWidget(w.library_empty)
-    w.progress = QProgressBar(); w.progress.setRange(0, 1); w.progress.setValue(0); w.progress.setMinimumHeight(20); layout.addWidget(w.progress)
+    w.progress = QProgressBar(); w.progress.setRange(0, 1); w.progress.setValue(0); w.progress.setMinimumHeight(18); layout.addWidget(w.progress)
+    w.cleanup_previews_button = button("Dọn dung lượng…", w.cleanup_all_previews, compact=True)
+    w.cleanup_previews_button.setToolTip("Xóa các file preview .mkv đã xuất/bản cũ và file tạm trùng lặp (OCR proxy, WAV trộn dư) để giải phóng ổ đĩa; video đã xuất vẫn xem lại được Bản sửa.")
+    layout.addWidget(w.cleanup_previews_button)
     w.job_summary = label("Chọn một công việc để xem kết quả hoặc thao tác tiếp."); w.job_summary.hide(); layout.addWidget(w.job_summary)
 
     w.jobs_primary, w.jobs_cancel = button("Mở kết quả", w.perform_job_action, primary=True), button("Tạm dừng", w.cancel_selected)
@@ -222,8 +228,10 @@ def build_jobs(w):
     layout.addLayout(hbox(w.jobs_primary, w.jobs_cancel, None, w.jobs_more))
 
     w.job_details_section = Disclosure("Thông tin video")
-    w.details = QPlainTextEdit(); w.details.setReadOnly(True); w.details.setMaximumHeight(110)
-    w.job_details_section.content.addWidget(w.details); layout.addWidget(w.job_details_section)
+    w.details = QPlainTextEdit(); w.details.setReadOnly(True); w.details.setMaximumHeight(96)
+    w.job_details_section.content.addWidget(w.details)
+    w.job_details_section.header.toggled.connect(lambda exp: w.job_details_section.setVisible(exp))
+    w.job_details_section.hide(); layout.addWidget(w.job_details_section)
     w.tabs.addTab(page, "Công việc")
 
 
@@ -241,7 +249,7 @@ def job_actions(w, job, archived=False):
     add = lambda text, name: menu.addAction(text, lambda: w.task_action(job_id, name))
     if queued: add("Tạm dừng", "stop")
     elif stopped: add("Tiếp tục / thử lại", "retry")
-    if job["mode"] == "transcribe" and has_text and job["status"] in ("completed", "awaiting_review"): add("Dịch lời thoại trên task này…", "translate")
+    if not queued and job["mode"] == "transcribe" and has_text and job["status"] in ("completed", "awaiting_review", "failed", "cancelled", "interrupted"): add("Dịch lời thoại trên task này…", "translate")
     if job["mode"] == "translate" and stopped and not queued: add("Giới hạn nhóm dịch…", "settings")
     if job["mode"] == "translate" and job["status"] in ("completed", "awaiting_review"): add("Tạo giọng thuyết minh AI33…", "narrate")
     if w.repo.artifact(job_id, "tts"): add("Nghe thuyết minh", "listen")
@@ -249,19 +257,23 @@ def job_actions(w, job, archived=False):
     if w.repo.artifact(job_id, "source"): add("Xem video gốc", "preview")
     for text, name in (("Mở thư mục", "folder"), ("Đổi tên task…", "rename"), ("Chi tiết", "details")): add(text, name)
     if not queued and job["status"] not in ("queued", "running"):
+        from storage.cleanup import preview_files_for_job
         menu.addSeparator()
+        if preview_files_for_job(w.repo, w.workspace, job_id):
+            add("Xóa preview (nhẹ máy)…", "clean_preview")
         add("Khôi phục vào danh sách" if archived else "Lưu trữ · ẩn khỏi danh sách", "restore" if archived else "archive")
+        add("Xóa task vĩnh viễn…", "delete")
     more.setMenu(menu); row.addWidget(more)
     return container
 
 
 def build_editor(w):
-    page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(10, 6, 10, 6); layout.setSpacing(6)
+    page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(8, 5, 8, 5); layout.setSpacing(5)
     w.review_label = label("Mở kết quả từ danh sách công việc.", "sectionTitle"); w.review_label.setMinimumWidth(0)
     w.review_hint = label("Chưa mở kết quả.")
-    w.editor_search = QLineEdit(); w.editor_search.setPlaceholderText("Tìm lời thoại…"); w.editor_search.setClearButtonEnabled(True); w.editor_search.setMaximumWidth(210)
+    w.editor_search = QLineEdit(); w.editor_search.setPlaceholderText("Tìm lời thoại…"); w.editor_search.setClearButtonEnabled(True); w.editor_search.setMaximumWidth(190)
     w.editor_search.textChanged.connect(w.filter_editor_rows)
-    w.editor_display = QToolButton(); w.editor_display.setText("Cột hiển thị"); w.editor_display.setObjectName("menuPill")
+    w.editor_display = QToolButton(); w.editor_display.setText("Cột"); w.editor_display.setObjectName("menuPill")
     w.editor_display.setCursor(Qt.CursorShape.PointingHandCursor); w.editor_display.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
     menu = QMenu(w.editor_display)
     show = QAction("Hiện bản dịch", menu); show.setCheckable(True); show.setChecked(True)
@@ -269,9 +281,14 @@ def build_editor(w):
     show.toggled.connect(w.show_translation.setChecked); w.show_translation.toggled.connect(show.setChecked)
     w.show_translation.toggled.connect(lambda v: w.editor.setColumnHidden(3, not v))
     menu.addAction(show); w.editor_display.setMenu(menu)
-    layout.addLayout(hbox((w.review_label, 1), (w.review_hint, 1), w.editor_search, w.editor_display, spacing=8))
 
-    w.review_progress = QProgressBar(); w.review_progress.setRange(0, 100); w.review_progress.setMaximumHeight(6); w.review_progress.setTextVisible(False); w.review_progress.hide()
+    w.editor_note = label("Chọn công việc để xem hoặc sửa lời thoại."); w.editor_note.hide()
+    w.save_review_button = button("Lưu", lambda: w.save_translation(False), compact=True)
+    w.approve_review_button = button("Duyệt", lambda: w.save_translation(True), primary=True)
+    w.save_review_button.hide(); w.approve_review_button.hide()
+    layout.addLayout(hbox((w.review_label, 1), (w.review_hint, 1), w.editor_search, w.editor_display, w.save_review_button, w.approve_review_button, spacing=6))
+
+    w.review_progress = QProgressBar(); w.review_progress.setRange(0, 100); w.review_progress.setMaximumHeight(5); w.review_progress.setTextVisible(False); w.review_progress.hide()
     w.review_error = label("", "warning"); w.review_error.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); w.review_error.hide()
     layout.addWidget(w.review_progress); layout.addWidget(w.review_error)
 
@@ -284,20 +301,14 @@ def build_editor(w):
 
     w.editor = QTableWidget(0, 4); w.editor.setObjectName("transcriptTable")
     w.editor.setHorizontalHeaderLabels(["ID", "Thời gian", "Lời gốc", "Bản dịch"])
-    w.editor.setColumnHidden(0, True); w.editor.setColumnWidth(1, 114)
+    w.editor.setColumnHidden(0, True); w.editor.setColumnWidth(1, 108)
     w.editor.setShowGrid(False); w.editor.setAlternatingRowColors(True); w.editor.setWordWrap(True)
     w.editor.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel); w.editor.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-    w.editor.verticalHeader().hide(); w.editor.verticalHeader().setDefaultSectionSize(52)
+    w.editor.verticalHeader().hide(); w.editor.verticalHeader().setDefaultSectionSize(40)
     w.editor.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     w.editor.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectItems)
     for col in (2, 3): w.editor.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
     layout.addWidget(w.editor, 1)
-
-    w.editor_note = label("Chọn công việc để xem hoặc sửa lời thoại.")
-    w.save_review_button = button("Lưu thay đổi", lambda: w.save_translation(False))
-    w.approve_review_button = button("Duyệt lời thoại", lambda: w.save_translation(True), primary=True)
-    w.save_review_button.hide(); w.approve_review_button.hide()
-    layout.addLayout(hbox((w.editor_note, 1), w.save_review_button, w.approve_review_button, spacing=8))
     w.tabs.addTab(page, "Lời thoại & bản dịch")
 
 
@@ -317,7 +328,8 @@ def build_settings(w):
 
     # 1. Translation settings
     tr = settings_page(w.settings_sections, "Dịch thuật")
-    frame, body = card("Dịch vụ dịch dùng chung", "Provider/model áp dụng chung; API key lưu trong Windows Credential Manager.")
+    frame, body = card("Dịch vụ AI")
+    frame.setToolTip("Provider và model áp dụng chung cho mọi công việc; API key lưu an toàn trong Windows Credential Manager.")
     w.provider = combo(["openai", "gemini"]); w.provider.currentTextChanged.connect(w.provider_changed)
     w.translation_model = TextCombo(); w.translation_model.setText(DEFAULT_MODELS["openai"])
     w.translation_model.currentTextChanged.connect(lambda _: w.update_translation_controls())
@@ -327,19 +339,18 @@ def build_settings(w):
     w.approximate_translation.setToolTip("Suy luận cách hiểu hợp lý từ ngữ cảnh, đánh dấu câu gần nghĩa để duyệt. Nếu hoàn toàn không có căn cứ, vẫn báo không rõ; không tự bịa tên hoặc sự kiện.")
     body.addLayout(form_box(("Dịch vụ", w.provider), ("Model", hbox((w.translation_model, 1), w.models_button)),
                             ("API key", hbox((w.api_key, 1), button("Lưu key", w.save_api_key, compact=True))), w.approximate_translation))
-    w.model_note = label("Có thể dùng model mặc định hoặc tải danh sách bằng key đã lưu. Hạn mức phụ thuộc tài khoản.")
-    body.addWidget(w.model_note); tr.addWidget(frame)
+    w.model_note = label("", "compactHint"); body.addWidget(w.model_note); tr.addWidget(frame)
 
-    frame, body = card("Tốc độ và độ dài mỗi nhóm", "Nhóm nhỏ giúp theo dõi kết quả sớm hơn. Nhóm nhỏ không làm tăng quota dịch vụ.")
-    w.batch_size, w.max_words, w.max_chars, w.output_tokens = spin(1, 50, 5), spin(1, 4000, 300), spin(16, 16000, 2000), spin(512, 32768, 4096)
+    frame, body = card("Nhóm dịch")
+    frame.setToolTip("Nhóm nhỏ giúp theo dõi kết quả sớm hơn; nhóm lớn hơn giảm số lần gọi API.")
+    w.batch_size, w.max_words, w.max_chars, w.output_tokens = spin(1, 50, 40), spin(1, 4000, 3000), spin(16, 16000, 8000), spin(512, 32768, 8192)
     body.addLayout(hbox(QLabel("Số đoạn"), w.batch_size, QLabel("Số từ"), w.max_words, None, spacing=8))
     adv = Disclosure("Giới hạn nâng cao")
     adv.content.addLayout(form_box(("Ký tự mỗi nhóm", w.max_chars), ("Token đầu ra tối đa", w.output_tokens)))
     body.addWidget(adv); tr.addWidget(frame)
 
     glossary_section = Disclosure("Từ điển thuật ngữ (glossary)")
-    w.glossary = QPlainTextEdit("{}"); w.glossary.setPlaceholderText('{"怪谈": "chuyện kỳ bí"}'); w.glossary.setMaximumHeight(130)
-    glossary_section.content.addWidget(label("Nhập JSON ánh xạ từ gốc sang cách dịch muốn dùng."))
+    w.glossary = QPlainTextEdit("{}"); w.glossary.setPlaceholderText('{"怪谈": "chuyện kỳ bí"}'); w.glossary.setMaximumHeight(110)
     glossary_section.content.addWidget(w.glossary); tr.addWidget(glossary_section); tr.addStretch()
 
     w.job_settings_box, body = card("Áp dụng cho công việc đã chọn", object_name="accentCard")
@@ -351,19 +362,27 @@ def build_settings(w):
 
     # 2. STT settings
     stt = settings_page(w.settings_sections, "Nhận diện giọng nói")
-    frame, body = card("Nhận diện trên máy", "Dùng model đã tải trên máy. Chỉ tải thêm khi bạn cho phép.")
-    body.addWidget(label("Video tiếng Trung cần ưu tiên large-v3-turbo/large-v3 và đặt ngôn ngữ nguồn zh. Tiny chỉ phù hợp chạy thử; hãy duyệt Lời gốc trước khi dịch."))
+    frame, body = card("Nhận diện lời thoại (STT)")
+    frame.setToolTip("Video tiếng Trung nên dùng large-v3-turbo và thiết bị auto/cuda. Chỉ tải model khi bạn cho phép.")
     w.stt_model = QLineEdit("small"); w.stt_model.setPlaceholderText("Tên model hoặc đường dẫn model local")
     w.device = combo(["cpu", "cuda", "auto"])
     w.model_consent = QCheckBox("Cho phép tải model nếu chưa có")
-    w.ocr_recognition = QCheckBox("Đối chiếu phụ đề Trung trên video (OCR local)"); w.ocr_recognition.setChecked(available())
+    w.ocr_recognition = QCheckBox("Đối chiếu phụ đề Trung (OCR local)"); w.ocr_recognition.setChecked(available())
     w.ocr_recognition.setToolTip("Đọc chữ ở dải dưới qua nhiều khung hình để sửa STT trước khi dịch. Không gửi video lên cloud. Bỏ chọn khi video không có phụ đề Trung.")
     body.addLayout(form_box(("Model", w.stt_model), ("Thiết bị", w.device), w.model_consent, w.ocr_recognition))
     stt.addWidget(frame); stt.addStretch()
 
     # 3. Advanced settings
     tech = settings_page(w.settings_sections, "Nâng cao")
-    dl_card, dl_body = card("Tải video (Douyin / Bilibili / YouTube)", "Đăng nhập ngay trong app để tự lưu cookie tải Douyin và Bilibili chất lượng cao. Không lưu cookie vào DB/log.")
+    dl_card, dl_body = card("Tải video (Douyin / Bilibili / YouTube)")
+    dl_card.setToolTip("Đăng nhập ngay trong app để lưu cookie tải Douyin/Bilibili chất lượng cao. Không lưu cookie vào DB/log.")
+    w.download_max_res = combo((
+        ("Tối đa 1080p (khuyên dùng)", 1080),
+        ("Tối đa 720p (nhẹ nhất)", 720),
+        ("Tối đa 1440p (2K)", 1440),
+        ("Cao nhất (tới 4K)", 0),
+    ))
+    w.download_max_res.setToolTip("Giới hạn độ phân giải tải về để tránh tải 2K/4K quá nặng khi gắn phụ đề.")
     w.cookie_source = combo((
         ("Không dùng cookie", "none"),
         ("Trình duyệt trong app (khuyên dùng)", "app"),
@@ -373,14 +392,14 @@ def build_settings(w):
         ("Trình duyệt Chrome", "chrome"),
         ("Trình duyệt Brave", "brave"),
     ))
-    w.cookie_file = QLineEdit(); w.cookie_file.setPlaceholderText("Đường dẫn file cookies.txt (định dạng Netscape)…")
+    w.cookie_file = QLineEdit(); w.cookie_file.setPlaceholderText("Đường dẫn file cookies.txt (Netscape)…")
     w.cookie_file_button = button("Chọn…", w.choose_cookie_file, compact=True)
-    dl_body.addLayout(form_box(("Nguồn cookie", w.cookie_source), ("File cookie", hbox((w.cookie_file, 1), w.cookie_file_button))))
+    dl_body.addLayout(form_box(("Chất lượng tối đa", w.download_max_res), ("Nguồn cookie", w.cookie_source), ("File cookie", hbox((w.cookie_file, 1), w.cookie_file_button))))
     w.browser_login_button = button("Đăng nhập trong app…", w.open_browser_login, primary=True)
     w.browser_login_button.setToolTip("Mở trình duyệt tích hợp để đăng nhập Douyin / Bilibili / YouTube và lưu cookie tải video")
     w.clear_app_cookies_button = button("Xóa phiên", w.clear_browser_session, compact=True)
     dl_body.addLayout(hbox((w.browser_login_button, 1), w.clear_app_cookies_button))
-    w.app_cookie_status = label("Chưa lưu phiên trình duyệt trong app.")
+    w.app_cookie_status = label("Chưa lưu phiên trong app.", "compactHint")
     dl_body.addWidget(w.app_cookie_status)
     def update_cookie_controls():
         use_file = w.cookie_source.currentData() == "file"
@@ -388,18 +407,18 @@ def build_settings(w):
     w.cookie_source.currentIndexChanged.connect(update_cookie_controls); update_cookie_controls()
     tech.addWidget(dl_card)
 
-    frame, body = card("Thời gian chờ"); w.timeout = QLineEdit("1800")
-    body.addLayout(form_box(("Thời gian chờ tối đa (giây)", w.timeout))); tech.addWidget(frame)
-    env_card, env_body = card("Phiên bản thư viện")
+    frame, body = card("Hệ thống"); w.timeout = QLineEdit("1800")
+    body.addLayout(form_box(("Timeout (giây)", w.timeout)))
     versions = []
     for pkg in ("PySide6", "yt-dlp", "faster-whisper", "openai", "google-genai"):
-        try: versions.append(f"{pkg}: {importlib.metadata.version(pkg)}")
-        except importlib.metadata.PackageNotFoundError: versions.append(f"{pkg}: chưa cài")
-    w.environment = label(" · ".join(versions)); env_body.addWidget(w.environment); tech.addWidget(env_card); tech.addStretch()
+        try: versions.append(f"{pkg} {importlib.metadata.version(pkg)}")
+        except importlib.metadata.PackageNotFoundError: versions.append(f"{pkg}: —")
+    w.environment = label(" · ".join(versions), "compactHint"); body.addWidget(w.environment); tech.addWidget(frame); tech.addStretch()
 
     # 4. Narration settings
     nar = settings_page(w.settings_sections, "Giọng đọc")
-    frame, body = card("Thuyết minh AI33 / OpenSpeaker", "Gửi một file SRT gồm toàn bộ bản dịch. AI33 tự căn câu theo timestamp và gắn vào Bản sửa.")
+    frame, body = card("Thuyết minh AI33")
+    frame.setToolTip("Gửi 1 file SRT toàn bản dịch tới AI33 khi bạn bấm Tạo giọng và xác nhận chi phí.")
     w.tts_voice = QLineEdit(); w.tts_voice.setPlaceholderText("Voice ID từ AI33, vd provider:voice-id")
     w.tts_speed = QDoubleSpinBox(); w.tts_speed.setRange(0.5, 1.5); w.tts_speed.setSingleStep(0.05); w.tts_speed.setValue(1.0); w.tts_speed.setEnabled(False)
     w.tts_speed.setToolTip("SRT luôn dùng tốc độ 1.0. AI33 tự tăng tốc câu dài theo khoảng thời gian; rút gọn lời để tránh đọc quá nhanh.")
@@ -417,10 +436,9 @@ def build_settings(w):
     w.background_device = combo(["cpu", "cuda", "auto"])
     w.background_model_consent = QCheckBox("Cho phép tải model tách nhạc lần này")
     w.background_section.content.addLayout(form_box(
-        w.keep_background, ("Nguồn âm thanh", w.background_source), ("Âm lượng nền trước giảm", w.background_gain),
+        w.keep_background, ("Nguồn âm thanh", w.background_source), ("Âm lượng nền", w.background_gain),
         w.background_ducking, ("Mức giảm âm gốc", w.ducking_strength), ("Thiết bị tách nhạc", w.background_device), w.background_model_consent,
     ))
-    w.background_section.content.addWidget(label("Âm thanh gốc giữ mức nhỏ cố định suốt video, kể cả khi không có thoại. Mức Nhẹ/Vừa/Mạnh nhân với âm lượng nền đã chọn."))
 
     def update_mix_controls():
         demucs = w.background_source.currentData() == "demucs"
@@ -430,10 +448,10 @@ def build_settings(w):
 
     w.background_source.currentIndexChanged.connect(update_mix_controls); update_mix_controls()
     body.addWidget(w.background_section); body.addWidget(button("Lưu giọng đọc", w.save_tts_settings, primary=True))
-    body.addWidget(label("Chỉ gửi bản dịch lên AI33 khi bạn bấm Tạo giọng và xác nhận chi phí. Dừng ở ứng dụng giữ mã xử lý; không đảm bảo dừng tính credits trên máy chủ."))
     nar.addWidget(frame); nar.addStretch()
 
     w.save_settings_button = button("Lưu cài đặt", w.store_settings, primary=True)
-    root.addLayout(hbox((label("API key lưu trong Credential Manager."), 1), w.save_settings_button, spacing=8))
+    w.save_settings_button.setToolTip("Lưu cài đặt dùng chung. API key được lưu an toàn trong Windows Credential Manager.")
+    root.addWidget(w.save_settings_button)
     w.settings_sections.currentChanged.connect(lambda i: w.save_settings_button.setVisible(i != 3 and not getattr(w, "settings_job_id", None)))
     w.tabs.addTab(page, "Cài đặt")

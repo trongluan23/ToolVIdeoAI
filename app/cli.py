@@ -33,6 +33,7 @@ def parser():
         c.add_argument("--cookies", type=Path, default=None, help="File cookies.txt (Netscape) cho Douyin/Bilibili/YouTube")
         c.add_argument("--cookies-from-browser", choices=("firefox", "edge", "chrome", "brave"), default=None, help="Đọc cookie trực tiếp từ trình duyệt")
         if name == "process":
+            
             c.add_argument("--mode", choices=("transcribe", "translate"), default="transcribe")
             c.add_argument("--model", default="small")
             c.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
@@ -45,10 +46,10 @@ def parser():
             c.add_argument("--translation-model", default=None)
             c.add_argument("--target", default="vi")
             c.add_argument("--glossary", type=Path)
-            c.add_argument("--batch-size", type=int, default=5)
-            c.add_argument("--max-words", type=int, default=300)
-            c.add_argument("--max-chars", type=int, default=2000)
-            c.add_argument("--max-output-tokens", type=int, default=4096)
+            c.add_argument("--batch-size", type=int, default=40)
+            c.add_argument("--max-words", type=int, default=3000)
+            c.add_argument("--max-chars", type=int, default=8000)
+            c.add_argument("--max-output-tokens", type=int, default=8192)
             c.add_argument("--separate-vocals", action="store_true")
     c = commands.add_parser("resume", help="Tiếp tục job bị hủy/lỗi/gián đoạn từ checkpoint hợp lệ")
     c.add_argument("job_id"); c.add_argument("--confirm-rights", action="store_true")

@@ -21,16 +21,12 @@ def pad_provider_timeline(source, destination, total_frames, last_end_ms, token,
         raise StudioError("size_limit", "Audio timeline vượt giới hạn dung lượng.")
     check_space(destination.parent, limits, total_frames * 2 + 65536)
     if frames > total_frames:
-        import array
-        import sys
+        import numpy as np
         with wave.open(str(source), "rb") as audio:
             audio.setpos(total_frames)
-            while data := audio.readframes(48000):
+            while data := audio.readframes(48000 * 10):
                 token.check()
-                samples = array.array("h", data)
-                if sys.byteorder != "little":
-                    samples.byteswap()
-                if any(abs(n) > 32 for n in samples):
+                if np.any(np.abs(np.frombuffer(data, dtype="<i2").astype(np.int32)) > 32):
                     raise StudioError("srt_audio_overflow", "Giọng AI33 vượt cuối video và còn âm thanh. Không cắt lời; giữ cache để kiểm tra SRT.")
     temporary = destination.with_suffix(".part.wav")
     try:

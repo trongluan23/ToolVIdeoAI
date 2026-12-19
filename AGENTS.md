@@ -8,6 +8,7 @@ Xây dựng công cụ desktop native trên Windows 10/11, không phải web app
 - Triển khai lần lượt từng Sprint, chạy kiểm thử sau mỗi thay đổi. Duy trì PROGRESS.md ghi nhiệm vụ đã hoàn thành, lệnh đã chạy, kết quả và trở ngại.
 - Không tuyên bố chức năng hoạt động nếu chưa kiểm thử. Không dùng triển khai giả lập thay thế provider thực tế; chỉ dùng mock trong kiểm thử.
 - Hỏi trước khi thực hiện thay đổi phá hủy dữ liệu hoặc gọi API phát sinh phí. Không commit thông tin bí mật. Ưu tiên thay đổi nhỏ, dễ review.
+- Không tự động `git push` lên remote (GitHub/Git); chỉ thực hiện đẩy code lên git khi người dùng yêu cầu rõ ràng. Mặc định chỉ chỉnh sửa và kiểm thử trên máy cục bộ.
 - Bắt đầu Sprint 1, sau đó tiếp tục theo thứ tự phụ thuộc.
 
 ## 3. Công nghệ

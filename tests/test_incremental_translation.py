@@ -26,7 +26,7 @@ class RecordingTranslator:
             class Denied(Exception):
                 status_code = 403
             raise Denied("SECRET")
-        return json.dumps({"segments": [{"id": r["id"], "translated_text": "Bản dịch " + r["source_text"]} for r in batch]})
+        return json.dumps({"segments": [{"id": r["id"], "translated_text": "Bản dịch " + r["id"]} for r in batch]})
 
 
 def test_failure_retains_visible_results_and_resume_only_missing(tmp_path):

@@ -13,21 +13,20 @@ class OpenAISeoGenerator:
 
     def generate(self, payload_json):
         try:
-            response = self.client.responses.create(
+            r = self.client.responses.create(
                 model=self.model, store=False, max_output_tokens=self.max_output_tokens,
                 instructions=SEO_SYSTEM_INSTRUCTION, input=payload_json,
                 text={"format": {"type": "json_schema", "name": "youtube_seo", "strict": True, "schema": SEO_SCHEMA}},
             )
-            if getattr(response, "status", None) == "incomplete":
+            if getattr(r, "status", None) == "incomplete":
                 raise StudioError("seo_truncated", "Phản hồi SEO chạm giới hạn độ dài; thử lại.")
-            return response.output_text
+            return r.output_text
         except StudioError:
             raise
         except Exception as exc:
             raise provider_error(exc) from None
 
-    def close(self):
-        self.client.close()
+    def close(self): self.client.close()
 
 
 class GeminiSeoGenerator:
@@ -35,36 +34,26 @@ class GeminiSeoGenerator:
         if client is None:
             from google import genai
             from google.genai import types
-            client = genai.Client(
-                api_key=key,
-                http_options=types.HttpOptions(timeout=45000, retry_options=types.HttpRetryOptions(attempts=1)),
-            )
+            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=45000, retry_options=types.HttpRetryOptions(attempts=1)))
         self.client, self.model, self.max_output_tokens = client, model, max_output_tokens
 
     def generate(self, payload_json):
         try:
-            response = self.client.models.generate_content(
+            r = self.client.models.generate_content(
                 model=self.model, contents=payload_json,
-                config={
-                    "system_instruction": SEO_SYSTEM_INSTRUCTION,
-                    "response_mime_type": "application/json",
-                    "response_json_schema": SEO_SCHEMA,
-                    "max_output_tokens": self.max_output_tokens,
-                },
+                config={"system_instruction": SEO_SYSTEM_INSTRUCTION, "response_mime_type": "application/json",
+                        "response_json_schema": SEO_SCHEMA, "max_output_tokens": self.max_output_tokens},
             )
-            candidates = getattr(response, "candidates", None) or []
-            if candidates:
-                reason = getattr(candidates[0], "finish_reason", None)
-                if getattr(reason, "name", str(reason)).split(".")[-1] == "MAX_TOKENS":
-                    raise StudioError("seo_truncated", "Phản hồi SEO chạm giới hạn độ dài; thử lại.")
-            return response.text or ""
+            cands = getattr(r, "candidates", None) or []
+            if cands and getattr(getattr(cands[0], "finish_reason", None), "name", str(getattr(cands[0], "finish_reason", ""))).split(".")[-1] == "MAX_TOKENS":
+                raise StudioError("seo_truncated", "Phản hồi SEO chạm giới hạn độ dài; thử lại.")
+            return r.text or ""
         except StudioError:
             raise
         except Exception as exc:
             raise provider_error(exc) from None
 
-    def close(self):
-        self.client.close()
+    def close(self): self.client.close()
 
 
 def make_seo_generator(provider, model):
@@ -72,8 +61,7 @@ def make_seo_generator(provider, model):
     key = get_key(provider)
     if not key:
         raise StudioError("missing_api_key", "Chưa có API key trong Windows Credential Manager. Mở Cài đặt để lưu key.")
-    if provider == "openai":
-        return OpenAISeoGenerator(key, model)
-    if provider == "gemini":
-        return GeminiSeoGenerator(key, model)
-    raise StudioError("invalid_provider", "Provider AI không được hỗ trợ.")
+    cls = {"openai": OpenAISeoGenerator, "gemini": GeminiSeoGenerator}.get(provider)
+    if not cls:
+        raise StudioError("invalid_provider", "Provider AI không được hỗ trợ.")
+    return cls(key, model)

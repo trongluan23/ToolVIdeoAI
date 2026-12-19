@@ -108,7 +108,7 @@ def test_download_cookie_settings_validation_and_persistence(tmp_path):
     from storage.download_settings import load_download_settings, save_download_settings, validate_download_settings
     from storage.workspace import Workspace
     ws = Workspace(tmp_path / "studio")
-    assert load_download_settings(ws) == {"cookie_source": "none", "cookie_file": ""}
+    assert load_download_settings(ws) == {"cookie_source": "none", "cookie_file": "", "max_resolution": 1080}
     with pytest.raises(StudioError) as err:
         save_download_settings(ws, {"cookie_source": "file", "cookie_file": str(tmp_path / "missing.txt")})
     assert err.value.code == "cookie_file_missing"
@@ -210,3 +210,48 @@ def test_douyin_browser_stream_selection_and_redaction(tmp_path, monkeypatch):
     ranked = db.extract_aweme_candidates(aweme)
     assert [r["gear_name"] for r in ranked] == ["normal_1080_0", "normal_720_0", "comet_bvc1_720"]
     assert ranked[0]["vcodec"] == "h264" and ranked[2]["vcodec"] == "hevc"
+
+
+def test_download_max_resolution_caps_douyin_and_ytdlp_to_1080p():
+    from storage.download_settings import validate_download_settings
+    from workers import douyin_browser as db
+    from workers.download import ytdlp_format_options
+
+    with pytest.raises(StudioError) as err:
+        validate_download_settings({"cookie_source": "none", "max_resolution": 999})
+    assert err.value.code == "invalid_max_resolution"
+    assert validate_download_settings({"cookie_source": "none"})["max_resolution"] == 1080
+    assert validate_download_settings({"cookie_source": "none", "max_resolution": 0})["max_resolution"] == 0
+
+    # Landscape 4K + 2K + 1080p + 720p: default 1080p cap picks 1080p H.264 first, skipping 4K/2K.
+    aweme_landscape = {
+        "bit_rate": [
+            {"gear_name": "4k_hevc", "bit_rate": 6000000, "is_h265": 1, "FPS": 30,
+             "play_addr": {"width": 3840, "height": 2160, "url_list": ["https://v3-web.douyinvod.com/video/tos/4k/?mime_type=video_mp4"]}},
+            {"gear_name": "2k_h264", "bit_rate": 4000000, "is_h265": 0, "FPS": 30,
+             "play_addr": {"width": 2560, "height": 1440, "url_list": ["https://v3-web.douyinvod.com/video/tos/2k/?mime_type=video_mp4"]}},
+            {"gear_name": "1080_h264", "bit_rate": 1800000, "is_h265": 0, "FPS": 30,
+             "play_addr": {"width": 1920, "height": 1080, "url_list": ["https://v3-web.douyinvod.com/video/tos/1080/?mime_type=video_mp4"]}},
+            {"gear_name": "720_h264", "bit_rate": 800000, "is_h265": 0, "FPS": 30,
+             "play_addr": {"width": 1280, "height": 720, "url_list": ["https://v3-web.douyinvod.com/video/tos/720/?mime_type=video_mp4"]}},
+        ]
+    }
+    assert [r["gear_name"] for r in db.extract_aweme_candidates(aweme_landscape, max_resolution=1080)][:2] == ["1080_h264", "720_h264"]
+    assert db.extract_aweme_candidates(aweme_landscape, max_resolution=0)[0]["gear_name"] == "4k_hevc"
+
+    # Portrait 2160x3840 + 1080x1920 + 720x1280: short side <= 1080 keeps 1080x1920, skips 4K portrait!
+    aweme_portrait = {
+        "bit_rate": [
+            {"gear_name": "portrait_4k", "bit_rate": 5000000, "is_h265": 1, "FPS": 30,
+             "play_addr": {"width": 2160, "height": 3840, "url_list": ["https://v3-web.douyinvod.com/video/tos/p4k/?mime_type=video_mp4"]}},
+            {"gear_name": "portrait_1080", "bit_rate": 1600000, "is_h265": 0, "FPS": 30,
+             "play_addr": {"width": 1080, "height": 1920, "url_list": ["https://v3-web.douyinvod.com/video/tos/p1080/?mime_type=video_mp4"]}},
+            {"gear_name": "portrait_720", "bit_rate": 700000, "is_h265": 0, "FPS": 30,
+             "play_addr": {"width": 720, "height": 1280, "url_list": ["https://v3-web.douyinvod.com/video/tos/p720/?mime_type=video_mp4"]}},
+        ]
+    }
+    assert db.extract_aweme_candidates(aweme_portrait, max_resolution=1080)[0]["gear_name"] == "portrait_1080"
+
+    fmt_1080, sort_1080 = ytdlp_format_options(1080)
+    assert "height<=1080" in fmt_1080 and "width<=1080" in fmt_1080 and "res:1080" in sort_1080
+    assert ytdlp_format_options(0) == ("bv*+ba/b", ["proto:https"])

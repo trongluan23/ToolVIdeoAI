@@ -172,7 +172,7 @@ def test_approximation_preference_persists_and_estimated_text_is_marked(window):
     window.repo.save_artifact(jid,'translation',path,'input','config',sha256(path))
     window.repo.update(jid,'running');window.repo.update(jid,'awaiting_review')
     window.load_review(jid)
-    assert window.editor.item(0,3).foreground().color().name()=='#f4c269'
+    assert window.editor.item(0,3).foreground().color().name()=='#b45309'
     assert APPROXIMATION_WARNING in window.editor.item(0,3).toolTip()
     assert '1 câu dịch gần nghĩa' in window.review_hint.text()
 
@@ -985,7 +985,8 @@ def test_revised_preview_auto_attaches_and_edit_invalidates_it(window, media, tm
     window.preview_variant.setCurrentIndex(0)
     assert Path(window.player.source().toLocalFile()) == media.resolve()
     window.preview_variant.setCurrentIndex(1)
-    assert Path(window.player.source().toLocalFile()) == revised
+    # GUI export auto-cleans the preview artifact; "Bản sửa" then plays the verified exported MP4.
+    assert Path(window.player.source().toLocalFile()) in (revised, saved_video)
     window.editor.item(0, 3).setText("Bản dịch đã thay đổi")
     window.save_translation(False)
     assert window.repo.artifact(job, "preview") is None

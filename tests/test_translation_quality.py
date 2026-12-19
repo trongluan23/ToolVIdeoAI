@@ -171,3 +171,61 @@ def test_unclear_translation_is_not_sent_to_tts(job_factory,tmp_path):
     with pytest.raises(StudioError) as error:translation_input(repo,w,j)
     assert error.value.code=="translation_uncertain"
     assert "s1" in str(error.value) and "00:00.000" in str(error.value)
+
+
+def test_untranslated_chinese_echo_is_rejected_retried_and_poisoned_cache_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.translation.backoff", lambda *a: None)
+    rows = [
+        asdict(Segment("s1", 0, 1000, "郑秋也在这时说道")),
+        asdict(Segment("s2", 1000, 2000, "真的只是恶作剧")),
+    ]
+    calls = []
+
+    class FlakyTranslator:
+        def translate(self, batch, context, target, glossary):
+            ids = [r["id"] for r in batch]
+            calls.append(ids)
+            if len(calls) == 1:
+                # Provider lazily echoes Chinese source_text for the entire batch
+                return json.dumps({"segments": [{"id": r["id"], "translated_text": r["source_text"]} for r in batch]})
+            if ids == ["s1"]:
+                return json.dumps({"segments": [{"id": "s1", "translated_text": "Trịnh Thu lúc này cũng lên tiếng"}]})
+            if ids == ["s2"] and calls.count(["s2"]) == 1:
+                # Still echoes Chinese once more
+                return json.dumps({"segments": [{"id": "s2", "translated_text": "真的只是恶作剧"}]})
+            return json.dumps({"segments": [{"id": r["id"], "translated_text": "Thật sự chỉ là trò đùa thôi" if r["id"] == "s2" else "Trịnh Thu lúc này cũng lên tiếng"} for r in batch]})
+
+    cfg = {"provider": "gemini", "model": "fixture", "target": "vi", "batch_size": 2}
+    result = translate_segments(rows, FlakyTranslator(), cfg, tmp_path, CancellationToken())
+    assert result[0]["translated_text"] == "Trịnh Thu lúc này cũng lên tiếng"
+    assert result[1]["translated_text"] == "Thật sự chỉ là trò đùa thôi"
+    assert len(calls) >= 3
+
+    # Poison one cached file on disk with untranslated Chinese and verify resume discards it
+    cache_files = sorted(p for p in (tmp_path / "translation-segments").glob("*.json") if not p.name.startswith("plan-"))
+    assert len(cache_files) == 2
+    poisoned_data = json.loads(cache_files[0].read_text(encoding="utf-8"))
+    poisoned_id = poisoned_data["segments"][0]["id"]
+    poisoned_data["segments"][0]["translated_text"] = "郑秋也在这时说道"
+    atomic_json(cache_files[0], poisoned_data)
+
+    retranslated = []
+    class CleanTranslator:
+        def translate(self, batch, context, target, glossary):
+            retranslated.extend(r["id"] for r in batch)
+            return json.dumps({"segments": [{"id": r["id"], "translated_text": "Bản dịch sạch tiếng Việt"} for r in batch]})
+
+    res2 = translate_segments(rows, CleanTranslator(), cfg, tmp_path, CancellationToken())
+    assert retranslated == [poisoned_id]
+    assert all("郑" not in r["translated_text"] and "真" not in r["translated_text"] for r in res2)
+
+
+def test_narration_blocks_untranslated_chinese_rows(job_factory, tmp_path):
+    repo, w, j = job_factory(tmp_path / "source.mp4", mode="translate")
+    path = w.owned(j) / "translation.json"
+    atomic_json(path, {"target_language": "vi", "segments": [asdict(Segment("s1", 0, 900, "真的只是恶作剧", "真的只是恶作剧"))]})
+    repo.save_artifact(j, "translation", path, "input", "config", sha256(path))
+    with pytest.raises(StudioError) as error:
+        translation_input(repo, w, j)
+    assert error.value.code == "translation_uncertain"
+    assert "chưa được dịch" in str(error.value)

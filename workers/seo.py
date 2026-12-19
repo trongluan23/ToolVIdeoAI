@@ -1,15 +1,8 @@
 """Isolated worker subprocess for generating YouTube SEO via configured AI provider."""
-import argparse
-import json
+import argparse, json
 from pathlib import Path
 
-from core.youtube_seo import (
-    build_seo_payload,
-    collect_video_context,
-    resolve_effective_format,
-    save_seo_package,
-    validate_seo_package,
-)
+from core.youtube_seo import build_seo_payload, collect_video_context, resolve_effective_format, save_seo_package, validate_seo_package
 from providers.youtube_seo import make_seo_generator
 from storage.repository import Repository
 from storage.seo_settings import load_seo_settings, validate_seo_settings
@@ -19,45 +12,34 @@ from utils.common import StudioError
 
 
 def run_seo(workspace_root, job_id, options=None):
-    workspace = Workspace(workspace_root)
-    repo = Repository(workspace.root / "studio.db")
+    ws = Workspace(workspace_root)
+    repo = Repository(ws.root / "studio.db")
     try:
-        service = read_service(workspace)
-        if not service:
+        svc = read_service(ws)
+        if not svc:
             raise StudioError("missing_service", "Chưa cấu hình dịch vụ AI (Gemini/OpenAI) trong Cài đặt → Dịch thuật.")
-        opts = validate_seo_settings(options if options is not None else load_seo_settings(workspace))
-        context = collect_video_context(repo, workspace, job_id)
-        effective_format = resolve_effective_format(context, opts)
-        payload = build_seo_payload(context, opts)
-        generator = make_seo_generator(service["provider"], service["model"])
+        opts = validate_seo_settings(options if options is not None else load_seo_settings(ws))
+        ctx = collect_video_context(repo, ws, job_id)
+        fmt = resolve_effective_format(ctx, opts)
+        gen = make_seo_generator(svc["provider"], svc["model"])
         try:
-            raw = generator.generate(payload)
+            raw = gen.generate(build_seo_payload(ctx, opts))
         finally:
-            generator.close()
-        package = validate_seo_package(raw, video_format=effective_format, duration=context.get("duration"))
-        json_path, txt_path = save_seo_package(repo, workspace, job_id, package, opts)
-        return {
-            "ok": True,
-            "provider": service["provider"],
-            "model": service["model"],
-            "json_path": str(json_path),
-            "txt_path": str(txt_path),
-            "package": package,
-        }
+            gen.close()
+        pkg = validate_seo_package(raw, video_format=fmt, duration=ctx.get("duration"))
+        jp, tp = save_seo_package(repo, ws, job_id, pkg, opts)
+        return {"ok": True, "provider": svc["provider"], "model": svc["model"], "json_path": str(jp), "txt_path": str(tp), "package": pkg}
     finally:
         repo.db.close()
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--workspace", required=True)
-    parser.add_argument("--job-id", required=True)
-    parser.add_argument("--options-file")
-    args = parser.parse_args(argv)
+    p = argparse.ArgumentParser()
+    p.add_argument("--workspace", required=True); p.add_argument("--job-id", required=True); p.add_argument("--options-file")
+    args = p.parse_args(argv)
     try:
         opts = json.loads(Path(args.options_file).read_text(encoding="utf-8")) if args.options_file else None
-        result = run_seo(args.workspace, args.job_id, opts)
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(run_seo(args.workspace, args.job_id, opts), ensure_ascii=False))
         return 0
     except StudioError as exc:
         print(json.dumps({"ok": False, "code": exc.code, "message": str(exc)}, ensure_ascii=False))

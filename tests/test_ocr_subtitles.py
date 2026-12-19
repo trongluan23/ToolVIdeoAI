@@ -127,8 +127,10 @@ def test_frame_checkpoints_resume_and_release_decoder(tmp_path,monkeypatch):
         return NS(boxes=[box(200,200,300,35)],txts=['本该平步青云的他'],scores=[.999])
     rows=[row('s1',0,1000,'本该评估清雲的他')]
     result,_=refine(video,rows,tmp_path,CancellationToken(),engine=engine)
+    # Completed OCR cleans up the large subtitle-strip.avi proxy while preserving frames-cache.json!
+    assert not list((tmp_path / "ocr-frames").rglob("subtitle-strip.avi"))
     again,_=refine(video,rows,tmp_path,CancellationToken(),engine=engine)
-    assert len(inferences)==3 and result==again and released==[1,1]
+    assert len(inferences)==2 and result==again and released==[1]
     assert result[0]['source_text']=='本该平步青云的他'
     token=CancellationToken();token.cancel()
     with pytest.raises(Cancelled):refine(video,rows,tmp_path,token,engine=engine)
@@ -155,3 +157,52 @@ def test_worker_ocr_runs_before_returning_transcript(tmp_path,monkeypatch):
     result=transcribe({'audio':str(audio),'video':'source.mp4','workspace':str(tmp_path),
                        'stt':{'model':'fixture','device':'cpu','ocr':True}})
     assert result['segments'][0]['source_text']=='扮猪吃虎' and result['ocr']['matched_rows']==1
+
+
+def test_early_consensus_runs_mid_frame_only_when_endpoints_disagree(tmp_path, monkeypatch):
+    cv2 = pytest.importorskip("cv2"); np = pytest.importorskip("numpy")
+    video = tmp_path / "v.mp4"; video.write_bytes(b"fixture")
+    class Capture:
+        def __init__(self, *a): self.pos = 0
+        def isOpened(self): return True
+        def set(self, prop, val): self.pos = int(val)
+        def read(self):
+            img = np.zeros((100, 100, 3), dtype=np.uint8)
+            img[0, 0, 0] = self.pos % 255
+            return True, img
+        def release(self): pass
+    monkeypatch.setattr(cv2, "VideoCapture", Capture)
+    monkeypatch.setattr("workers.process.run_process", lambda args, *a, **k: __import__("pathlib").Path(args[-1]).write_bytes(b"proxy"))
+
+    seen_pos = []
+    def engine(image, **kwargs):
+        pos = int(image[0, 0, 0])
+        seen_pos.append(pos)
+        # .25 (pos=2) disagrees with .75 (pos=5), .50 (pos=3) agrees with .75!
+        txt = "不一样的旧字幕" if pos == 2 else "本该平步青云的他"
+        return NS(boxes=[box(20, 20, 40, 20)], txts=[txt], scores=[.99])
+
+    res, _ = refine(video, [row("s1", 0, 1000, "本该评估清雲的他")], tmp_path, CancellationToken(), engine=engine)
+    assert len(seen_pos) == 3  # endpoints disagreed -> midpoint tie-breaker ran!
+    assert res[0]["source_text"] == "本该平步青云的他"
+
+
+def test_direct_seek_samples_skip_full_video_proxy(tmp_path, monkeypatch):
+    cv2 = pytest.importorskip("cv2"); np = pytest.importorskip("numpy")
+    video = tmp_path / "v.mp4"; video.write_bytes(b"fixture")
+    props = []
+    class Capture:
+        def __init__(self, path): self.path = str(path)
+        def isOpened(self): return True
+        def set(self, prop, val): props.append(prop)
+        def read(self): return True, np.zeros((360, 640, 3), dtype=np.uint8)
+        def release(self): pass
+    monkeypatch.setattr(cv2, "VideoCapture", Capture)
+    monkeypatch.setattr("workers.process.run_process", lambda *a, **k: pytest.fail("direct seek must not build the proxy strip"))
+    def engine(image, **kw):
+        h, w = image.shape[:2]
+        return NS(boxes=[box(int(w * .2), int(h * .2), int(w * .4), int(h * .2))], txts=["本该平步青云的他"], scores=[.99])
+    res, _ = refine(video, [row("s1", 0, 1000, "本该评估清雲的他")], tmp_path, CancellationToken(), engine=engine, direct_seek=True)
+    assert res[0]["source_text"] == "本该平步青云的他"
+    assert props and all(p == cv2.CAP_PROP_POS_MSEC for p in props)
+    assert not list(tmp_path.glob("ocr-frames/*/subtitle-strip*.avi"))

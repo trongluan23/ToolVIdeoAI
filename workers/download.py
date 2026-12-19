@@ -75,6 +75,16 @@ def resolve_target_url(ydl, url):
     return validate_url(normalized, source=True)
 
 
+def ytdlp_format_options(max_resolution=1080):
+    if max_resolution and max_resolution > 0:
+        return (
+            f"bv*[height<={max_resolution}]+ba/bv*[width<={max_resolution}]+ba/"
+            f"b[height<={max_resolution}]/b[width<={max_resolution}]/bv*+ba/b",
+            ["proto:https", f"res:{max_resolution}"],
+        )
+    return "bv*+ba/b", ["proto:https"]
+
+
 def execute(config):
     import yt_dlp
     install_network_guard()
@@ -108,8 +118,9 @@ def execute(config):
             return "Video vượt giới hạn thời lượng."
         return None
 
+    fmt, fmt_sort = ytdlp_format_options(dl_cfg["max_resolution"])
     options = {
-        "format": "bv*+ba/b", "format_sort": ["proto:https"], "merge_output_format": "mkv", "noplaylist": True,
+        "format": fmt, "format_sort": fmt_sort, "merge_output_format": "mkv", "noplaylist": True,
         "outtmpl": str(destination / "source.%(ext)s"),
         "quiet": True, "no_warnings": True, "logger": QuietLogger(),
         "progress_hooks": [hook], "match_filter": filter_media,
@@ -143,7 +154,7 @@ def execute(config):
                 pass
             else:
                 ws_root = Path(config["workspace_root"]) if config.get("workspace_root") else destination.parent.parent
-                result = execute_douyin(target_url, destination, limits, config["action"], ws_root / "browser-profile", cookie_file=temp_cookie)
+                result = execute_douyin(target_url, destination, limits, config["action"], ws_root / "browser-profile", cookie_file=temp_cookie, max_resolution=dl_cfg["max_resolution"])
                 atomic_json(destination / "download-result.json", result)
                 return
         with yt_dlp.YoutubeDL(options) as ydl:

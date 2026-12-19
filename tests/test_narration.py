@@ -123,30 +123,29 @@ def test_status_checkpoint_never_contains_text_or_signed_url():
     assert status_summary(value) == {"status": "doing", "progress": 12}
 
 
+def _speech(workspace, job, token=None):
+    from core.narration import speech_audio
+    return speech_audio(workspace.owned(job), "Xin chào", SETTINGS, token or CancellationToken(), Limits(min_free_bytes=1), lambda e: None, poll_interval=0)
+
+
 def test_cancel_resume_reuses_remote_id_and_cached_wav(narration_job, monkeypatch):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         pytest.skip("FFmpeg required")
     repo, workspace, job, audio = narration_job
     fake = install_fake(monkeypatch, audio)
     fake.cancel_once = True
-    prepare_narration(repo, workspace, job, SETTINGS, timeline=False)
     with pytest.raises(Cancelled):
-        run_job(repo, workspace, job, CancellationToken())
-    assert repo.get(job)["status"] == "cancelled"
-    output = run_job(repo, workspace, job, CancellationToken())
+        _speech(workspace, job)
+    wav, checkpoint = _speech(workspace, job)
     assert fake.submissions == 1 and fake.downloads == 1
-    assert [j["id"] for j in repo.list()] == [job]
-    assert output.name == job + ".narration.wav"
-    assert output.parent.name == "audio"
-    with wave.open(str(output), "rb") as stream:
+    with wave.open(str(wav), "rb") as stream:
         assert stream.getframerate() == 48000 and stream.getnchannels() == 1
         samples = struct.unpack("<" + "h" * stream.getnframes(), stream.readframes(stream.getnframes()))
         assert max(abs(n) for n in samples) < 32767
-    report = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-    assert report["synchronized_to_video"] is False
-    prepare_narration(repo, workspace, job, SETTINGS, timeline=False)
+    assert not (wav.parent / "audio.bin").exists()
     monkeypatch.setattr("storage.credentials.get_key", lambda *a: pytest.fail("valid WAV cache must not need API key"))
-    run_job(repo, workspace, job, CancellationToken())
+    monkeypatch.setattr("core.narration.AI33", lambda key: pytest.fail("valid WAV cache must not create a client"))
+    assert _speech(workspace, job)[1]["wav_hash"] == checkpoint["wav_hash"]
     assert fake.submissions == 1 and fake.downloads == 1
 
 
@@ -158,17 +157,18 @@ def test_uncertain_submit_blocks_duplicate_charge_and_can_recover(narration_job,
         calls.append(1)
         raise StudioError("ai33_network", "connection lost")
     fake.submit = submit
-    prepare_narration(repo, workspace, job, SETTINGS, timeline=False)
     with pytest.raises(StudioError) as error:
-        run_job(repo, workspace, job, CancellationToken())
+        _speech(workspace, job)
     assert error.value.code == "ai33_network"
     with pytest.raises(StudioError) as error:
-        run_job(repo, workspace, job, CancellationToken())
+        _speech(workspace, job)
     assert error.value.code == "tts_submission_unknown"
     assert len(calls) == 1
+    prepare_narration(repo, workspace, job, SETTINGS)
+    repo.update(job, "cancelled")
     recover_remote_id(repo, workspace, job, "remote-fixture-id")
-    _, text = translation_input(repo, workspace, job)
-    _, checkpoint = cache_paths(workspace.owned(job), text, SETTINGS)
+    from core.narration import active_speech_text
+    _, checkpoint = cache_paths(workspace.owned(job), active_speech_text(repo, workspace, job), SETTINGS, input_format="srt")
     assert json.loads(checkpoint.read_text())["task_id"] == "remote-fixture-id"
 
 
@@ -180,10 +180,9 @@ def test_definitive_auth_rejection_can_retry_after_key_fix(narration_job, monkey
         calls.append(1)
         raise StudioError("ai33_auth", "Invalid key")
     fake.submit = rejected
-    prepare_narration(repo, workspace, job, SETTINGS, timeline=False)
     for _ in range(2):
         with pytest.raises(StudioError) as error:
-            run_job(repo, workspace, job, CancellationToken())
+            _speech(workspace, job)
         assert error.value.code == "ai33_auth"
     assert len(calls) == 2
 
@@ -191,7 +190,7 @@ def test_definitive_auth_rejection_can_retry_after_key_fix(narration_job, monkey
 def test_changed_or_incomplete_translation_never_submits(narration_job, monkeypatch):
     repo, workspace, job, audio = narration_job
     fake = install_fake(monkeypatch, audio)
-    prepare_narration(repo, workspace, job, SETTINGS, timeline=False)
+    prepare_narration(repo, workspace, job, SETTINGS)
     path = workspace.owned(job) / "translation.json"
     path.write_text("{}")
     with pytest.raises(StudioError):

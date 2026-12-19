@@ -20,6 +20,13 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _prune_history(folder, keep=3):
+    """Text-only safety snapshots; keep the newest few so reruns never accumulate."""
+    snapshots = sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in snapshots[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 class Repository:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
@@ -118,9 +125,10 @@ class Repository:
                 history.mkdir(parents=True)
                 for path in files: shutil.copyfile(path, history / path.name)
                 atomic_json(history / "snapshot.json", {"job": job, "artifacts": [dict(r) for r in self.db.execute("SELECT * FROM artifacts WHERE job_id=?", (job_id,))]})
+                _prune_history(history.parent)
                 config["translation_backup"] = str(history)
                 translation = {**translation, "request_generation": uuid.uuid4().hex}
-            for key in ("next_action", "tts_remix_only", "transcript_parent_job", "rerecognize"): config.pop(key, None)
+            for key in ("next_action", "tts_remix_only", "transcript_parent_job", "rerecognize", "automatic"): config.pop(key, None)
             config.update(mode="translate", translation=translation, cloud_consent=True, translation_only=True, transcript_hash=transcript_hash)
             self.db.execute("UPDATE jobs SET mode='translate', config_json=?, status='queued', stage='queued', progress=NULL, error_code=NULL, error_message=NULL, updated_at=? WHERE id=?", (json.dumps(config), now(), job_id))
             self._relink_source(job_id, old_digest, config)
@@ -141,7 +149,7 @@ class Repository:
                 history = Path(job["workspace_path"]) / "recognition-history" / uuid.uuid4().hex
                 history.mkdir(parents=True)
                 artifacts = [dict(row) for row in self.db.execute("SELECT * FROM artifacts WHERE job_id=?", (job_id,))]
-                selected = [a for a in artifacts if a["stage"] in ("transcript", "translation", "tts", "dubbed_audio", "preview", "render", "narration_srt") and Path(a["path"]).is_file()]
+                selected = [a for a in artifacts if a["stage"] in ("transcript", "translation", "narration_srt") and Path(a["path"]).is_file()]
                 check_space(history, Limits(**config["limits"]), sum(Path(a["path"]).stat().st_size for a in selected))
                 for a in selected:
                     p = Path(a["path"])
@@ -149,8 +157,9 @@ class Repository:
                         raise StudioError("checkpoint_changed", "Kết quả cũ đã đổi; cần lưu lại trước khi nhận diện lại.")
                     shutil.copyfile(p, history / (a["stage"] + p.suffix))
                 atomic_json(history / "snapshot.json", {"job": job, "artifacts": artifacts})
+                _prune_history(history.parent)
                 config["recognition_backup"] = str(history)
-            for key in ("next_action", "translation_only", "transcript_parent_job", "transcript_hash", "tts_remix_only"): config.pop(key, None)
+            for key in ("next_action", "translation_only", "transcript_parent_job", "transcript_hash", "tts_remix_only", "automatic"): config.pop(key, None)
             config.update(mode="transcribe", stt=stt, separate_vocals=separate_vocals, rerecognize=rerecognize, recognition_generation=uuid.uuid4().hex)
             self.db.execute("UPDATE jobs SET mode='transcribe', config_json=?, status='queued', stage='queued', progress=NULL, error_code=NULL, error_message=NULL, updated_at=? WHERE id=?", (json.dumps(config), now(), job_id))
             self._relink_source(job_id, previous, config)

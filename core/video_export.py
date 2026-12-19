@@ -17,7 +17,7 @@ def file_stamp(path):
     return [path.stat().st_size, path.stat().st_mtime_ns] if path.exists() else None
 
 
-def prepare_export(repo, workspace, job_id, destination, *, overwrite=False):
+def prepare_export(repo, workspace, job_id, destination, *, overwrite=False, cleanup_preview=False):
     job = repo.get(job_id)
     if job["status"] in ("running", "queued"):
         raise StudioError("job_busy", "Chờ hoặc dừng công việc hiện tại trước khi xuất video.")
@@ -37,7 +37,8 @@ def prepare_export(repo, workspace, job_id, destination, *, overwrite=False):
         raise StudioError("export_exists", "File đã tồn tại; cần xác nhận ghi đè trước khi xuất.")
     config = json.loads(job["config_json"])
     config.update(next_action="export", video_export={"destination": str(destination), "existing": file_stamp(destination),
-                  "preview_path": preview["path"], "preview_hash": preview["content_hash"], "translation_hash": translation["content_hash"]})
+                  "preview_path": preview["path"], "preview_hash": preview["content_hash"], "translation_hash": translation["content_hash"],
+                  "cleanup_preview": bool(cleanup_preview)})
     with repo.db:
         repo.db.execute("UPDATE jobs SET config_json=?,status='queued',stage='render',progress=NULL,error_code=NULL,error_message=NULL,updated_at=? WHERE id=?",
                         (json.dumps(config), now(), job_id))
@@ -86,16 +87,22 @@ def run_export(repo, workspace, job_id, config, token, limits, progress):
             pass
         return started
     copied = video["codec_name"] == "h264"
-    args = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i", str(source),
-            "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "0", "-c:v", "copy" if copied else "libx264"]
-    if not copied:
-        args += ["-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough"]
-    args += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-progress", str(progress_path),
-             "-fs", str(limits.max_bytes + 1), str(temporary)]
+    def build_export_args(encoder_args):
+        cmd = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i", str(source),
+               "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "0"]
+        cmd += ["-c:v", "copy"] if copied else [*encoder_args, "-fps_mode", "passthrough"]
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-progress", str(progress_path),
+                "-fs", str(limits.max_bytes + 1), str(temporary)]
+        return cmd
     repo.update(job_id, stage="render", progress=None)
     progress({"stage": "render", "message": "Đang xuất MP4 H.264/AAC từ Bản sửa; không gọi AI."})
     try:
-        run_process(args, token, timeout=limits.timeout, activity=activity)
+        if copied:
+            run_process(build_export_args([]), token, timeout=limits.timeout, activity=activity)
+            used_encoder = "copy"
+        else:
+            from core.video_encoder import run_with_encoder_fallback
+            used_encoder, _ = run_with_encoder_fallback(build_export_args, token, timeout=limits.timeout, activity=activity)
         activity()
         repo.update(job_id, stage="verify", progress=None)
         progress({"stage": "verify"})
@@ -117,8 +124,14 @@ def run_export(repo, workspace, job_id, config, token, limits, progress):
         os.replace(temporary, destination)
         repo.save_artifact(job_id, "render", destination, plan["translation_hash"], config_hash(plan), content_hash)
         atomic_json(workspace.owned(job_id) / "export-report.json", {"path": str(destination), "video_copied": copied,
-                    "codec": "h264", "audio_codec": "aac", "preview_hash": plan["preview_hash"], "sha256": content_hash})
+                    "video_encoder": used_encoder, "codec": "h264", "audio_codec": "aac", "preview_hash": plan["preview_hash"], "sha256": content_hash})
         repo.update(job_id, "completed", stage="completed", progress=1.0, output_path=str(destination))
+        if plan.get("cleanup_preview"):
+            from storage.cleanup import delete_job_previews
+            try:
+                delete_job_previews(repo, workspace, job_id)
+            except StudioError:
+                pass
         progress({"stage": "completed", "message": "Đã xuất video: " + str(destination)})
         return destination
     finally:

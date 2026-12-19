@@ -49,7 +49,7 @@ def prepare_existing(repo, workspace, job_id, settings, translation, stt=None):
     config.update(mode="translate",cloud_consent=True,automatic=settings)
     if settings["phase"] == "speech":
         settings["force_speech"]=True
-        config["translation"]=translation
+        config["translation"]={"uncertainty_mode":"approximate",**translation}
         if stt is not None and not valid_artifact(repo,job_id,"transcript"):
             config["stt"]=stt
         config.setdefault("stt",{})["ocr"]=True
@@ -91,7 +91,7 @@ def subtitle_plan(repo, workspace, job_id, automatic, token, progress=lambda eve
             rows=data["segments"];count=min(12,len(rows))
             indices=sorted({round(i*(len(rows)-1)/max(1,count-1)) for i in range(count)})
             _,evidence=refine(source["path"],[rows[i] for i in indices],
-                              workspace.owned(job_id)/"automatic-ocr",token,progress)
+                              workspace.owned(job_id),token,progress,direct_seek=True)
             candidate=candidate or evidence.get("recommended_region")
     from utils.subtitle_style import validate_style
     style=validate_style(automatic.get("subtitle_style"))
@@ -161,7 +161,21 @@ def run_automatic(repo, workspace, job_id, token, progress):
                     speech_step(repo,workspace,job_id,token,progress)
                 set_phase(repo,job_id,"narration")
             elif phase == "narration":
-                path,_=translation_input(repo,workspace,job_id)
+                try:
+                    path,_=translation_input(repo,workspace,job_id)
+                except StudioError as exc:
+                    tr_art=repo.artifact(job_id,"translation")
+                    tr_hash=tr_art["content_hash"] if tr_art else None
+                    if exc.code=="translation_uncertain" and tr_hash and auto.get("repaired_translation_hash")!=tr_hash:
+                        from core.auto_repair import repair_uncertain_segments
+                        rep=repair_uncertain_segments(repo,workspace,job_id,token,progress)
+                        if rep.get("attempted"):
+                            config=json.loads(repo.get(job_id)["config_json"]);auto=config["automatic"]
+                            path,_=translation_input(repo,workspace,job_id)
+                        else:
+                            raise
+                    else:
+                        raise
                 digest=sha256(path)
                 previous=config.get("narration_translation_hash")
                 if previous and previous!=digest and auto.get("approved_translation_hash")!=digest:

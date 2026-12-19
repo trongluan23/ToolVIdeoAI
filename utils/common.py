@@ -55,11 +55,38 @@ def atomic_json(path, value):
     atomic_text(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
 
 
-def sha256(path, token=None):
+# Large media is hashed by many stages; memoize by file identity to avoid re-reading GBs.
+_HASH_CACHE, _HASH_MIN_BYTES = {}, 8 * 1024 * 1024
+
+
+def _identity(path):
+    st = os.stat(path)
+    return (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+
+
+def remember_hash(path, digest):
+    try:
+        key = _identity(path)
+    except OSError:
+        return digest
+    if key[1] >= _HASH_MIN_BYTES:
+        if len(_HASH_CACHE) > 256:
+            _HASH_CACHE.clear()
+        _HASH_CACHE[key] = digest
+    return digest
+
+
+def sha256(path, token=None, *, fresh=False):
+    key = _identity(path)
+    if not fresh and key in _HASH_CACHE:
+        return _HASH_CACHE[key]
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
         while block := stream.read(1024 * 1024):
             if token:
                 token.check()
             digest.update(block)
-    return digest.hexdigest()
+    result = digest.hexdigest()
+    if _identity(path) == key:
+        remember_hash(path, result)
+    return result

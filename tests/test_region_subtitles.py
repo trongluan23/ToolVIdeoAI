@@ -23,7 +23,9 @@ def test_installed_font_and_color_are_preserved_in_ass(name):
     rows=[asdict(Segment('s1',100,900,'你好','Xin chào Việt Nam'))]
     document=pysubs2.SSAFile.from_string(build_ass(rows,{'x':0,'y':.7,'w':1,'h':.3},640,360,52,name,'#FFD400'))
     style=document.styles['Default']
-    assert style.fontname==name and style.fontsize==52
+    from PIL import ImageFont
+    a,d=ImageFont.truetype(str(resolve_font(name)[0]),52).getmetrics()
+    assert style.fontname==name and style.fontsize==a+d  # libass line height that renders a true 52 px font
     assert (style.primarycolor.r,style.primarycolor.g,style.primarycolor.b)==(255,212,0)
     assert document[0].start==100 and document[0].end==900
 
@@ -113,7 +115,7 @@ def test_real_black_or_blur_with_crop_keeps_audio_fps_and_exports(caption_job,tm
     prepare_region_subtitles(repo,ws,jid,enabled=False)
     restored=run_job(repo,ws,jid,CancellationToken())
     assert np.array_equal(np.array(frame(source,.5)),np.array(frame(restored,.5)))
-    assert preview.exists() and out.exists()
+    assert restored.exists() and not preview.exists() and out.exists()
 
 
 def test_bounds_and_literal_vietnamese_fit():
@@ -188,7 +190,7 @@ def test_real_blur_captions_audio_export_and_remove(caption_job, tmp_path, monke
     prepare_region_subtitles(repo, workspace, job, enabled=False)
     cleared = run_job(repo, workspace, job, CancellationToken())
     assert np.array_equal(np.array(frame(source,.5)), np.array(frame(cleared,.5)))
-    assert output.exists() and destination.exists()
+    assert cleared.exists() and not output.exists() and destination.exists()
 
 
 def test_cancel_keeps_old_preview_and_stale_mix_is_rejected(caption_job):
@@ -241,3 +243,52 @@ def test_drag_coordinates_respect_letterbox_reverse_and_escape(qt_app):
     QTest.keyClick(widget,Qt.Key.Key_Escape)
     assert not widget.selecting
     widget.close()
+
+
+def test_uniform_font_size_across_short_and_long_captions():
+    import re
+    import pysubs2
+    rows = [
+        asdict(Segment("s1", 0, 2000, "短句", "Thời gian trên điện thoại hiển thị 22 giờ 55 phút.")),
+        asdict(Segment("s2", 2000, 5000, "长句", "Mọi người còn định nói gì đó, thì mới phát hiện ra toàn bộ thành viên đã bị cấm chat, không ai có thể nói được gì nữa.")),
+        asdict(Segment("s3", 5000, 7000, "短句2", "Chúc ngủ ngon.")),
+    ]
+    # Long 3-second cue splits cleanly across time so every cue stays at the full uniform 60.
+    ass = build_ass(rows, {"x": 0.01, "y": 0.87, "w": 0.98, "h": 0.10}, 3840, 2160, 60, "Arial")
+    fs_values = set(re.findall(r"\\fs(\d+)", ass))
+    doc = pysubs2.SSAFile.from_string(ass)
+    from PIL import ImageFont
+    from utils.subtitle_style import resolve_font
+    a, d = ImageFont.truetype(str(resolve_font("Arial")[0]), 60).getmetrics()
+    assert fs_values == {str(a + d)}  # True 60 px glyphs for every cue.
+    assert len(doc) >= 4
+    assert all(ev.end > ev.start for ev in doc)
+    assert all(doc[i].end <= doc[i + 1].start for i in range(len(doc) - 1))
+    assert doc[1].start == 2000 and doc[2].end == 5000
+
+    # When a long cue is too short to split (<1.5s), every cue still shares one uniform smaller size.
+    short_rows = [
+        asdict(Segment("s1", 0, 1000, "短句", "Chúc ngủ ngon.")),
+        asdict(Segment("s2", 1000, 2100, "长句", "Mọi người còn định nói gì đó, thì mới phát hiện ra toàn bộ thành viên đã bị cấm chat, không ai có thể nói được gì nữa.")),
+    ]
+    ass_short = build_ass(short_rows, {"x": 0.01, "y": 0.87, "w": 0.98, "h": 0.10}, 3840, 2160, 60, "Arial")
+    short_fs = set(re.findall(r"\\fs(\d+)", ass_short))
+    assert len(short_fs) == 1
+    assert 44 <= int(next(iter(short_fs))) < a + d
+
+
+def test_two_line_band_keeps_full_size_and_ignores_freak_short_outlier():
+    import re
+    rows = [
+        asdict(Segment(f"s{i}", i * 2000, i * 2000 + 1800, "句", "Đây là câu phụ đề tiếng Việt bình thường dài vừa đủ hai dòng trong vùng hiển thị."))
+        for i in range(1, 13)
+    ]
+    # One physically unreadable 140ms repeat glitch must not shrink the other 12 normal cues.
+    rows.append(asdict(Segment("s13", 26000, 26140, "错", "Xác chết, " * 20)))
+    ass = build_ass(rows, {"x": 0.02, "y": 0.88, "w": 0.96, "h": 0.12}, 1920, 1080, 60, "Arial")
+    sizes = [int(v) for v in re.findall(r"\\fs(\d+)", ass)]
+    from PIL import ImageFont
+    from utils.subtitle_style import resolve_font
+    a, d = ImageFont.truetype(str(resolve_font("Arial")[0]), 60).getmetrics()
+    assert sizes[:-1] == [a + d] * (len(sizes) - 1) and len(sizes) >= 13
+    assert 24 <= sizes[-1] < a + d

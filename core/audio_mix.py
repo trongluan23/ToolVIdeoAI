@@ -1,9 +1,7 @@
 """Float-domain mixing, optional music ducking and measured loudness QA."""
-import array
 import json
 import math
 import os
-import sys
 import wave
 
 from core.media import check_space
@@ -30,18 +28,18 @@ def measure_loudness(path, token, limits):
 
 
 def pcm_metrics(path, token):
+    import numpy as np
     peak, clipped = 0, 0
     with wave.open(str(path), "rb") as stream:
         if (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) != (RATE, 2, 2):
             raise StudioError("mix_format", "Audio sau trộn cần PCM 48 kHz stereo 16 bit.")
         frames = stream.getnframes()
-        while data := stream.readframes(RATE):
+        while data := stream.readframes(RATE * 10):
             token.check()
-            samples = array.array("h", data)
-            if sys.byteorder != "little":
-                samples.byteswap()
-            peak = max(peak, max((abs(n) for n in samples), default=0))
-            clipped += sum(n <= -32768 or n >= 32767 for n in samples)
+            samples = np.frombuffer(data, dtype="<i2")
+            if samples.size:
+                peak = max(peak, int(np.abs(samples.astype(np.int32)).max()))
+                clipped += int(np.count_nonzero((samples <= -32768) | (samples >= 32767)))
     return {"frames": frames, "sample_peak": peak / 32768, "clipped_samples": clipped, "sample_rate": RATE, "channels": 2}
 
 

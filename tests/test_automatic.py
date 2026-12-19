@@ -52,7 +52,7 @@ def test_automatic_real_media_pipeline_one_job_no_overwrite_and_crash_resume(aut
     assert calls==['stt','translate'] and client.submits==1 and len(repo.list())==1
     assert sha256(media)==original
     info=probe(output,CancellationToken())
-    assert {s['codec_type']:s['codec_name'] for s in info['streams']}=={'video':'h264','audio':'pcm_s16le'}
+    assert {s['codec_type']:s['codec_name'] for s in info['streams']}=={'video':'h264','audio':'flac'}
     assert repo.get(j)['status']=='completed'
     cfg=json.loads(repo.get(j)['config_json']);assert cfg['automatic']['phase']=='done'
     assert cfg['region_subtitles']['mask_mode']=='bands'
@@ -105,14 +105,14 @@ def test_unclear_sentence_pauses_before_tts_and_edit_continues_same_job(automati
     repo,w,j,calls,client,_=automatic_job
     def speech(config,*args):
         calls.append(config['action'])
-        return {'segments':[asdict(Segment('s1',100,900,'你好','[không rõ lời gốc]' if config['action']=='translate' else ''))]}
+        return {'segments':[asdict(Segment('s1',100,900,'你好','[không rõ lời gốc]' if config['action'] in ('translate','repair_translate') else ''))]}
     monkeypatch.setattr('core.speech_pipeline.speech_worker',speech)
     assert run_job(repo,w,j,CancellationToken()) is None
     assert repo.get(j)['status']=='awaiting_review' and client.submits==0
     path=w.owned(j)/'translation.json';rows=json.loads(path.read_text(encoding='utf-8'))['segments']
     rows[0]['translated_text']='Xin chào';save_review(repo,w,j,rows)
     assert run_job(repo,w,j,CancellationToken()).is_file()
-    assert calls==['stt','translate'] and client.submits==1 and len(repo.list())==1
+    assert calls==['stt','translate','stt','repair_translate'] and client.submits==1 and len(repo.list())==1
 
 
 def test_changed_srt_requires_new_approval_before_another_ai33_call(automatic_job):
@@ -191,7 +191,7 @@ def test_old_transcript_without_region_is_scanned_locally_before_mask_selection(
     with repo.db:repo.db.execute('UPDATE jobs SET config_json=? WHERE id=?',(json.dumps(cfg),j))
     scanned=[]
     monkeypatch.setattr('core.ocr_subtitles.available',lambda:True)
-    def scan(source,rows,directory,token,progress):
+    def scan(source,rows,directory,token,progress,**kw):
         scanned.append(source)
         return rows,{'recommended_region':{'x':.02,'y':.7,'w':.96,'h':.28}}
     monkeypatch.setattr('core.ocr_subtitles.refine',scan)
@@ -205,8 +205,9 @@ def test_existing_translated_task_finishes_locally_without_new_task_or_voice_cal
     cfg=json.loads(repo.get(j)['config_json'])
     new=dict(cfg['automatic']);new['phase']='speech'
     prepare_existing(repo,w,j,new,cfg['translation'])
-    assert run_job(repo,w,j,CancellationToken()).is_file()
-    assert len(repo.list())==1 and calls==['stt','translate'] and client.submits==1 and output.is_file()
+    second=run_job(repo,w,j,CancellationToken())
+    assert second.is_file() and not output.exists()
+    assert len(repo.list())==1 and calls==['stt','translate'] and client.submits==1
 
 
 def test_existing_download_reuses_source_without_importing_or_creating_job(automatic_job,monkeypatch):
@@ -219,3 +220,198 @@ def test_existing_download_reuses_source_without_importing_or_creating_job(autom
     prepare_existing(repo,w,j,auto,cfg['translation'])
     assert run_job(repo,w,j,CancellationToken()).is_file()
     assert len(repo.list())==1 and calls==['stt','translate'] and client.submits==1
+
+
+def test_manual_rerecognize_after_automatic_stop_clears_automatic_and_allows_translate(automatic_job, monkeypatch):
+    repo, w, j, calls, client, _ = automatic_job
+    state = {'text': '[không rõ lời gốc]'}
+    def speech(config, *args):
+        calls.append(config['action'])
+        row = asdict(Segment('s1', 100, 900, '你好', state['text'] if config['action'] == 'translate' else ''))
+        return {'language': 'zh', 'segments': [row]}
+    monkeypatch.setattr('core.speech_pipeline.speech_worker', speech)
+
+    assert run_job(repo, w, j, CancellationToken()) is None
+    assert repo.get(j)['status'] == 'awaiting_review'
+    cfg = json.loads(repo.get(j)['config_json'])
+    assert cfg['automatic']['enabled'] is True and cfg['automatic']['phase'] == 'narration'
+
+    # User switches to manual re-recognition: must clear stale automatic state and run STT cleanly.
+    repo.prepare_recognition(j, cfg['stt'], False)
+    after_rec = json.loads(repo.get(j)['config_json'])
+    assert 'automatic' not in after_rec and after_rec['mode'] == 'transcribe'
+    run_job(repo, w, j, CancellationToken())
+    assert repo.get(j)['status'] == 'awaiting_review' and repo.get(j)['mode'] == 'transcribe'
+
+    # User then triggers manual translation from the new transcript: must translate without calling AI33.
+    state['text'] = 'Lời dịch rõ ràng.'
+    from core.speech_pipeline import prepare_translation
+    prepare_translation(repo, w, j, cfg['translation'])
+    run_job(repo, w, j, CancellationToken())
+    assert repo.get(j)['status'] == 'awaiting_review' and repo.get(j)['mode'] == 'translate'
+    assert calls.count('translate') == 2 and client.submits == 0
+
+
+def test_gui_recovers_failed_transcribe_task_with_stale_automatic(tmp_path, qt_app):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from app.desktop import StudioWindow
+    from utils.common import atomic_json, sha256
+
+    win = StudioWindow(tmp_path / '.studio')
+    try:
+        jid, jdir = win.workspace.create()
+        src = jdir / 'source.mp4'; src.write_bytes(b'fake-mp4')
+        tr = jdir / 'transcript.json'
+        atomic_json(tr, {'segments': [{'id': 's1', 'start_ms': 0, 'end_ms': 1000, 'source_text': '你好', 'translated_text': ''}]})
+        cfg = win.build_config()
+        cfg.update(mode='transcribe', automatic={'enabled': True, 'phase': 'narration', 'subtitles': 'auto'})
+        win.repo.create(jid, 'https://v.douyin.com/demo/', None, cfg, jdir)
+        win.repo.save_artifact(jid, 'source', src, 'in', 'cfg', sha256(src))
+        win.repo.save_artifact(jid, 'transcript', tr, 'in', 'cfg', sha256(tr))
+        win.repo.update(jid, 'running')
+        win.repo.update(jid, 'failed', stage='automatic', error_code='automatic_settings', error_message='Cấu hình xử lý tự động không hợp lệ.')
+        win.refresh_jobs()
+        win.jobs.selectRow(0)
+        win.workspace_selection_changed()
+
+        assert win.work_translate.isEnabled() is True
+        assert win.work_translate.isHidden() is False
+        assert win.automatic_continue.isHidden() is True
+        assert win.automatic_start.isHidden() is False
+    finally:
+        win.close(); win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete); qt_app.processEvents()
+
+
+def test_automatic_auto_repairs_uncertain_segments_and_completes(automatic_job, monkeypatch):
+    repo, w, j, calls, client, _ = automatic_job
+    repair_requests = []
+    def speech(config, *args):
+        calls.append(config['action'])
+        if config['action'] == 'stt':
+            if 'auto-repair' in str(config.get('workspace', '')):
+                return {'language': 'zh', 'segments': [asdict(Segment('c1', 0, 500, '请马上关灯'))]}
+            return {'language': 'zh', 'segments': [
+                asdict(Segment('s1', 0, 300, '大家好')),
+                asdict(Segment('s2', 300, 600, '青马关等')),
+                asdict(Segment('s3', 600, 900, '晚安')),
+            ]}
+        if config['action'] == 'translate':
+            return {'segments': [
+                asdict(Segment('s1', 0, 300, '大家好', 'Chào mọi người')),
+                asdict(Segment('s2', 300, 600, '青马关等', '[không rõ lời gốc]')),
+                asdict(Segment('s3', 600, 900, '晚安', 'Chúc ngủ ngon')),
+            ]}
+        if config['action'] == 'repair_translate':
+            repair_requests.append(config)
+            target = next(r for r in config['segments'] if r['id'] == 's2')
+            assert target['source_text'] == '请马上关灯'
+            return {'segments': [{**target, 'translated_text': 'Hãy tắt đèn ngay lập tức', 'warnings': []}]}
+        raise AssertionError(config['action'])
+    monkeypatch.setattr('core.speech_pipeline.speech_worker', speech)
+
+    output = run_job(repo, w, j, CancellationToken())
+    assert output is not None and output.is_file()
+    assert repo.get(j)['status'] == 'completed' and client.submits == 1
+    assert calls == ['stt', 'translate', 'stt', 'repair_translate']
+    assert len(repair_requests) == 1 and repair_requests[0]['target_ids'] == ['s2']
+    report = json.loads((w.owned(j) / 'auto-repair-report.json').read_text(encoding='utf-8'))
+    assert report['attempted'] is True and report['initial_uncertain'] == 1 and report['resolved'] == 1 and report['remaining'] == 0
+    tr_rows = json.loads((w.owned(j) / 'translation.json').read_text(encoding='utf-8'))['segments']
+    stt_rows = json.loads((w.owned(j) / 'transcript.json').read_text(encoding='utf-8'))['segments']
+    assert tr_rows[1]['source_text'] == '请马上关灯' and tr_rows[1]['translated_text'] == 'Hãy tắt đèn ngay lập tức'
+    assert stt_rows[1]['source_text'] == '请马上关灯'
+
+
+def test_automatic_auto_repair_runs_at_most_once_per_translation_hash(automatic_job, monkeypatch):
+    repo, w, j, calls, client, _ = automatic_job
+    def speech(config, *args):
+        calls.append(config['action'])
+        return {'segments': [asdict(Segment('s1', 100, 900, '你好', '[không rõ lời gốc]' if config['action'] in ('translate', 'repair_translate') else ''))]}
+    monkeypatch.setattr('core.speech_pipeline.speech_worker', speech)
+
+    assert run_job(repo, w, j, CancellationToken()) is None
+    assert repo.get(j)['status'] == 'awaiting_review' and calls == ['stt', 'translate', 'stt', 'repair_translate']
+    # Resuming without fixing translation.json must NOT re-run auto-repair in a loop.
+    assert run_job(repo, w, j, CancellationToken()) is None
+    assert repo.get(j)['status'] == 'awaiting_review' and calls == ['stt', 'translate', 'stt', 'repair_translate'] and client.submits == 0
+
+
+def test_automatic_auto_repair_skips_when_too_many_uncertain(automatic_job, monkeypatch):
+    from core.auto_repair import MAX_AUTO_REPAIR_SEGMENTS
+    repo, w, j, calls, client, _ = automatic_job
+    count = MAX_AUTO_REPAIR_SEGMENTS + 1
+    def speech(config, *args):
+        calls.append(config['action'])
+        return {'segments': [asdict(Segment(f's{i}', i * 40, i * 40 + 30, '模糊', '[không rõ lời gốc]' if config['action'] == 'translate' else '')) for i in range(count)]}
+    monkeypatch.setattr('core.speech_pipeline.speech_worker', speech)
+
+    assert run_job(repo, w, j, CancellationToken()) is None
+    assert repo.get(j)['status'] == 'awaiting_review'
+    assert calls == ['stt', 'translate'] and client.submits == 0
+
+
+def test_repair_translate_worker_action_uses_wide_context_and_retries():
+    from workers.speech import repair_translate
+    from providers.translation import APPROXIMATION_WARNING
+
+    seen = []
+    class FakeTranslator:
+        def translate(self, batch, context, target, glossary):
+            seen.append(([b['id'] for b in batch], [(c['id'], c['context_side']) for c in context]))
+            if len(seen) == 1:
+                raise RuntimeError('transient failure')
+            return json.dumps({'segments': [{'id': 's3', 'translated_text': 'Đã hiểu theo ngữ cảnh', 'approximate': True}]})
+        def close(self):
+            pass
+
+    rows = [
+        asdict(Segment('s1', 0, 100, '第一句', 'Câu 1')),
+        asdict(Segment('s2', 100, 200, '第二句', 'Câu 2')),
+        asdict(Segment('s3', 200, 300, '第三句', '[không rõ lời gốc]')),
+        asdict(Segment('s4', 300, 400, '第四句', 'Câu 4')),
+    ]
+    res = repair_translate({
+        'segments': rows, 'target_ids': ['s3'],
+        'translation': {'provider': 'gemini', 'model': 'fixture', 'target': 'vi', 'glossary': {}},
+    }, translator=FakeTranslator())
+    assert len(seen) == 2
+    assert seen[0][0] == ['s3']
+    assert seen[0][1] == [('s1', 'before'), ('s2', 'before'), ('s4', 'after')]
+    assert res['segments'][0]['id'] == 's3'
+    assert res['segments'][0]['translated_text'] == 'Đã hiểu theo ngữ cảnh'
+    assert APPROXIMATION_WARNING in res['segments'][0]['warnings']
+
+
+def test_automatic_auto_repairs_untranslated_chinese_without_rerunning_stt(automatic_job, monkeypatch):
+    repo, w, j, calls, client, _ = automatic_job
+    repair_ids = []
+    def speech(config, *args):
+        calls.append(config['action'])
+        if config['action'] == 'stt':
+            return {'language': 'zh', 'segments': [
+                asdict(Segment('s1', 0, 300, '大家好')),
+                asdict(Segment('s2', 300, 600, '真的只是恶作剧')),
+                asdict(Segment('s3', 600, 900, '晚安')),
+            ]}
+        if config['action'] == 'translate':
+            return {'segments': [
+                asdict(Segment('s1', 0, 300, '大家好', 'Chào mọi người')),
+                asdict(Segment('s2', 300, 600, '真的只是恶作剧', '真的只是恶作剧')),
+                asdict(Segment('s3', 600, 900, '晚安', 'Chúc ngủ ngon')),
+            ]}
+        if config['action'] == 'repair_translate':
+            repair_ids.extend(config['target_ids'])
+            target = next(r for r in config['segments'] if r['id'] == 's2')
+            return {'segments': [{**target, 'translated_text': 'Thật sự chỉ là trò đùa thôi', 'warnings': []}]}
+        raise AssertionError(config['action'])
+    monkeypatch.setattr('core.speech_pipeline.speech_worker', speech)
+
+    output = run_job(repo, w, j, CancellationToken())
+    assert output is not None and output.is_file()
+    assert repo.get(j)['status'] == 'completed' and client.submits == 1
+    assert repair_ids == ['s2']
+    # Source Chinese was already clean, so no extra padded-clip STT was wasted!
+    assert calls == ['stt', 'translate', 'repair_translate']
+    tr_rows = json.loads((w.owned(j) / 'translation.json').read_text(encoding='utf-8'))['segments']
+    assert tr_rows[1]['translated_text'] == 'Thật sự chỉ là trò đùa thôi'

@@ -103,3 +103,26 @@ def test_export_destination_changed_does_not_overwrite(export_job, tmp_path):
     assert error.value.code == "export_destination_changed"
     assert destination.read_bytes() == b"written by another process"
     assert not list(tmp_path.glob("studio-export-*.part.mp4"))
+
+
+def test_export_with_cleanup_preview_deletes_preview_only_after_verified_mp4(export_job, tmp_path):
+    repo, workspace, job, preview = export_job
+    out_dir = tmp_path / "output"
+    pdir = out_dir / "previews"
+    pdir.mkdir(parents=True, exist_ok=True)
+    cfg = json.loads(repo.get(job)["config_json"])
+    cfg["output_dir"] = str(out_dir)
+    with repo.db:
+        repo.db.execute("UPDATE jobs SET config_json=? WHERE id=?", (json.dumps(cfg), job))
+    prev_out = pdir / f"{job}.captions-12345678.preview.mkv"
+    prev_out.write_bytes(preview.read_bytes())
+    art = repo.artifact(job, "preview")
+    repo.save_artifact(job, "preview", prev_out, art["input_hash"], art["config_hash"], sha256(prev_out))
+
+    destination = tmp_path / "cleaned_export.mp4"
+    prepare_export(repo, workspace, job, destination, cleanup_preview=True)
+    assert run_job(repo, workspace, job, CancellationToken()) == destination
+    assert destination.is_file()
+    assert repo.artifact(job, "render")["path"] == str(destination)
+    assert not prev_out.exists()
+    assert repo.artifact(job, "preview") is None

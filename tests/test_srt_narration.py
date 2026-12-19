@@ -109,7 +109,8 @@ def test_one_srt_request_export_preview_and_whole_file_cache(srt_job):
     assert Path(exported["path"]).parent == output_root / "transcripts"
     assert Path(repo.artifact(job,"dubbed_audio")["path"]).parent == output_root / "audio"
     assert Path(repo.artifact(job,"preview")["path"]).parent == output_root / "previews"
-    assert (output_root / "audio" / f"{job}.timeline.wav").is_file()
+    assert not (output_root / "audio" / f"{job}.timeline.wav").exists()  # No duplicate of the tts artifact.
+    assert not list(workspace.owned(job).glob("narration-cache/*/audio.bin"))  # Raw download dropped after decode.
     assert exported["input_hash"] == repo.artifact(job, "translation")["content_hash"]
     assert open(exported["path"], encoding="utf-8").read() == client.calls[0][0]
     with wave.open(repo.artifact(job, "tts")["path"], "rb") as wav:
@@ -218,3 +219,89 @@ def test_remix_keeps_selected_subtitle_region_without_generating_voice(srt_job):
     report = json.loads((workspace.owned(job)/"region-subtitles/report.json").read_text(encoding="utf-8"))
     assert report["preview"] == str(result)
     assert report["audio_hash"] == repo.artifact(job,"dubbed_audio")["content_hash"]
+
+
+def test_approve_without_text_changes_keeps_revised_preview(srt_job):
+    repo, workspace, job, rows, client = srt_job
+    prepare_narration(repo, workspace, job, SETTINGS)
+    run_job(repo, workspace, job, CancellationToken())
+    previous = repo.artifact(job, "preview")["content_hash"]
+    save_review(repo, workspace, job, rows, approve=True)
+    assert repo.artifact(job, "preview")["content_hash"] == previous
+    assert repo.artifact(job, "preview")["input_hash"] == repo.artifact(job, "translation")["content_hash"]
+    assert len(client.calls) == 1
+
+
+def test_duplicate_starts_rejected_before_generation(srt_job):
+    repo, workspace, job, rows, client = srt_job
+    rows[1]["start_ms"] = rows[0]["start_ms"]
+    path = workspace.owned(job) / "translation.json"
+    atomic_json(path, {"segments": rows})
+    repo.save_artifact(job, "translation", path, "input", "config", sha256(path))
+    with pytest.raises(StudioError):
+        prepare_narration(repo, workspace, job, SETTINGS)
+        run_job(repo, workspace, job, CancellationToken())
+    assert client.calls == []
+
+
+def test_change_music_gain_reuses_voice_cache(srt_job):
+    from core.background import MODEL_CONFIG
+    from core.pipeline import config_hash
+    repo, workspace, job, rows, client = srt_job
+    background = workspace.owned(job) / "no_vocals.wav"
+    audio(background, 1.0)
+    source = workspace.owned(job) / "source.mp4"
+    repo.save_artifact(job, "background", background, sha256(source), config_hash(MODEL_CONFIG), sha256(background))
+    mix = {"enabled": True, "gain": 0.1, "ducking": True}
+    prepare_narration(repo, workspace, job, SETTINGS, mix=mix)
+    run_job(repo, workspace, job, CancellationToken())
+    mix["gain"] = 0.3
+    prepare_narration(repo, workspace, job, SETTINGS, mix=mix)
+    run_job(repo, workspace, job, CancellationToken())
+    assert len(client.calls) == 1
+    report = json.loads((workspace.owned(job) / "narration-timeline.json").read_text(encoding="utf-8"))
+    assert report["audio_qa"]["background_mixed"] and report["audio_qa"]["background_gain"] == 0.3
+    assert not list((workspace.owned(job) / "mix").glob("*/*.wav")) if (workspace.owned(job) / "mix").exists() else True
+
+
+def test_background_preflight_stops_before_paid_voice_request(srt_job, monkeypatch):
+    repo, workspace, job, rows, client = srt_job
+    prepare_narration(repo, workspace, job, SETTINGS, mix={"enabled": True})
+    with pytest.raises(StudioError) as error:
+        run_job(repo, workspace, job, CancellationToken())
+    assert error.value.code == "background_consent"
+    import core.background as background
+    monkeypatch.setattr(background.importlib.util, "find_spec", lambda name: None)
+    prepare_narration(repo, workspace, job, SETTINGS, mix={"enabled": True, "allow_model_download": True})
+    with pytest.raises(StudioError) as error:
+        run_job(repo, workspace, job, CancellationToken())
+    assert error.value.code == "missing_demucs"
+    assert client.calls == []
+
+
+def test_legacy_tts_mode_asks_to_regenerate(srt_job):
+    repo, workspace, job, rows, client = srt_job
+    prepare_narration(repo, workspace, job, SETTINGS)
+    config = json.loads(repo.get(job)["config_json"])
+    config["tts_mode"] = "continuous"
+    with repo.db:
+        repo.db.execute("UPDATE jobs SET config_json=? WHERE id=?", (json.dumps(config), job))
+    with pytest.raises(StudioError) as error:
+        run_job(repo, workspace, job, CancellationToken())
+    assert error.value.code == "tts_mode_legacy" and client.calls == []
+
+
+def test_adding_narration_preserves_existing_subtitles_via_fast_video_copy(srt_job):
+    from core.region_subtitles import prepare_region_subtitles
+    repo, workspace, job, rows, client = srt_job
+    region = {"x": .1, "y": .65, "w": .8, "h": .35}
+    prepare_region_subtitles(repo, workspace, job, region, mask_mode="black")
+    captioned = run_job(repo, workspace, job, CancellationToken())
+    assert captioned.is_file()
+    prepare_narration(repo, workspace, job, SETTINGS)
+    narrated = run_job(repo, workspace, job, CancellationToken())
+    assert narrated.is_file() and ".captions-" in narrated.name
+    report = json.loads((workspace.owned(job) / "region-subtitles/report.json").read_text(encoding="utf-8"))
+    assert report["preview"] == str(narrated)
+    assert report["video_encoder"] == "copy"
+    assert report["audio_hash"] == repo.artifact(job, "dubbed_audio")["content_hash"]

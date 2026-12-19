@@ -19,7 +19,7 @@ from workers.process import run_process
 def preview_reference(repo, job_id):
     translation = repo.artifact(job_id,"translation")
     config = json.loads(repo.get(job_id)["config_json"])
-    return translation or (repo.artifact(job_id,"source") if config.get("external_narration_active") else None)
+    return translation or (repo.artifact(job_id,"source") if (config.get("external_narration_active") or config.get("channel_tag", {}).get("enabled")) else None)
 
 
 def stamp(path):
@@ -94,6 +94,8 @@ def run_import(repo, workspace, job_id, config, token, limits, progress):
         if exc.code=="srt_audio_overflow":
             raise StudioError("import_voice_overflow","File thuyết minh dài hơn video và còn tiếng ở phần vượt. Hãy cắt/sửa file trước; ứng dụng chưa cắt mất lời.") from None
         raise
+    # Only the aligned timeline is needed from here; drop the decoded and copied inputs.
+    raw.unlink(missing_ok=True); original.unlink(missing_ok=True)
     mix=validate_mix(plan["mix"])
     background,warnings=ensure_background(repo,workspace,job_id,source,mix,token,limits,progress)
     repo.update(job_id,stage="mixing",progress=None)
@@ -105,11 +107,24 @@ def run_import(repo, workspace, job_id, config, token, limits, progress):
     make_preview(source,mixed,preview,token,limits)
     verify();token.check()
     tag=folder.name[:8]
-    voice_output=output_directory(config,"audio")/f"{job_id}.imported-{tag}.wav"
     mixed_output=output_directory(config,"audio")/f"{job_id}.dubbed-{tag}.wav"
     preview_output=output_directory(config,"previews")/f"{job_id}.imported-{tag}.preview.mkv"
-    for a,b in ((aligned,voice_output),(mixed,mixed_output),(preview,preview_output)):
-        copy_atomic(a,b,token,limits,progress)
+    from core.timeline_narration import _publish
+    hashes={p:_publish(a,p,token,limits,progress) for a,p in ((mixed,mixed_output),(preview,preview_output))}
+    import shutil
+    ext_root = workspace.owned(job_id) / "external-narration"
+    if ext_root.is_dir():
+        for old_ext in ext_root.iterdir():
+            if old_ext.is_dir() and old_ext.resolve() != folder.resolve():
+                shutil.rmtree(old_ext, ignore_errors=True)
+    for mix_root in (workspace.owned(job_id) / "mix", folder.parent / "mix"):
+        shutil.rmtree(mix_root, ignore_errors=True)
+    audio_dir = output_directory(config, "audio")
+    keep_audio = {mixed_output.resolve()}
+    for pattern in (f"{job_id}.imported-*.wav", f"{job_id}.dubbed-*.wav", f"{job_id}.imported-*.json"):
+        for old_f in audio_dir.glob(pattern):
+            if old_f.is_file() and old_f.resolve() not in keep_audio and old_f.name != f"{job_id}.imported-{tag}.json":
+                old_f.unlink(missing_ok=True)
     verify();token.check()
     report={"input_hash":plan["reference_hash"],"source_hash":plan["source_hash"],"input_format":"local_audio",
         "voice_file":incoming.name,"voice_duration_ms":frames/48,"duration_samples":round(duration*48000),
@@ -121,17 +136,15 @@ def run_import(repo, workspace, job_id, config, token, limits, progress):
     with repo.db:
         repo.db.execute("DELETE FROM artifacts WHERE job_id=? AND stage IN ('tts','render','narration_srt')",(job_id,))
         for stage,p in (("external_voice",aligned),("dubbed_audio",mixed_output),("preview",preview_output)):
-            repo.db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)",(job_id,stage,str(p),plan["reference_hash"],config_hash(plan),sha256(p,token)))
+            repo.db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)",(job_id,stage,str(p),plan["reference_hash"],config_hash(plan),hashes.get(p) or sha256(p,token)))
         repo.db.execute("UPDATE jobs SET config_json=?,status='completed',stage='completed',progress=1,output_path=?,updated_at=? WHERE id=?",(json.dumps(config),str(preview_output),now(),job_id))
     atomic_json(workspace.owned(job_id)/"narration-timeline.json",report)
     atomic_json(output_directory(config,"audio")/f"{job_id}.imported-{tag}.json",report)
-    caption=config.get("region_subtitles",{})
-    if caption.get("enabled") and repo.artifact(job_id,"translation"):
-        from core.region_subtitles import prepare_region_subtitles,run_region_subtitles
-        prepare_region_subtitles(repo,workspace,job_id,caption["region"],font_size=caption["font_size"],blur=caption["blur"],
-            mask_mode=caption.get("mask_mode","blur"),crop_top=caption.get("crop_top",0),crop_bottom=caption.get("crop_bottom",0),
-            band_top=caption.get("band_top",6),band_bottom=caption.get("band_bottom",10))
-        current=json.loads(repo.get(job_id)["config_json"])
-        repo.update(job_id,"running",stage="region_subtitles",progress=None)
-        return run_region_subtitles(repo,workspace,job_id,current,token,limits,progress)
+    from core.region_subtitles import has_active_visuals, reapply_visuals
+    if has_active_visuals(repo, job_id, config):
+        updated = reapply_visuals(repo, workspace, job_id, config, token, limits, progress)
+        if updated:
+            return updated
+    from storage.cleanup import prune_job_previews
+    prune_job_previews(repo, workspace, job_id, keep=preview_output)
     return preview_output

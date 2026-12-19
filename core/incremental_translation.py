@@ -4,7 +4,7 @@ import re
 
 from core.pipeline import config_hash
 from core.segments import validate_segments
-from core.translation import validate_response
+from core.translation import is_untranslated, validate_response
 import core.translation as validation
 from providers.errors import provider_error
 from providers.translation import payload, QUALITY_POLICY, system_instruction, APPROXIMATION_WARNING
@@ -45,9 +45,10 @@ def split_text(text, max_words, max_chars):
     return pieces
 
 
-def parse_partial(text, batch):
-    # Retain valid returned IDs when the provider omits some IDs. Duplicates,
-    # unknown IDs and malformed objects are still rejected by the strict parser.
+def parse_partial(text, batch, target=None, glossary=None):
+    # Retain valid returned IDs when the provider omits some IDs or leaves
+    # individual items untranslated. Duplicates, unknown IDs and malformed
+    # objects are still rejected by the strict parser.
     try:
         data = json.loads(text)
         items = data["segments"]
@@ -57,7 +58,13 @@ def parse_partial(text, batch):
             raise ValueError()
     except (ValueError, TypeError, KeyError):
         raise StudioError("invalid_translation", "Provider chưa trả được các ID dịch hợp lệ.") from None
-    return validate_response(text, subset, include_metadata=True)
+    parsed = validate_response(text, subset, include_metadata=True)
+    if target:
+        parsed = {sid: val for sid, val in parsed.items()
+                  if not is_untranslated(expected[sid]["source_text"], val["translated_text"], target, glossary)}
+        if not parsed:
+            raise StudioError("invalid_translation", "Provider trả nguyên văn chưa dịch sang ngôn ngữ đích.")
+    return parsed
 
 
 def restore_cached_translation(rows, config, workspace, token=None):
@@ -73,8 +80,8 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
     if not isinstance(glossary, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in glossary.items()):
         raise StudioError("invalid_glossary", "Glossary cần JSON ánh xạ từ gốc sang bản dịch.")
     values = {}
-    for key, (default, low, high) in {"batch_size": (5, 1, 50), "max_words": (300, 1, 4000),
-                                     "max_chars": (2000, 16, 16000), "max_request_chars": (16000, 1024, 64000)}.items():
+    for key, (default, low, high) in {"batch_size": (40, 1, 50), "max_words": (3000, 1, 4000),
+                                     "max_chars": (8000, 16, 16000), "max_request_chars": (32000, 1024, 64000)}.items():
         value = config.get(key, default)
         if type(value) is not int or not low <= value <= high:
             raise StudioError("invalid_batch", f"Giới hạn {key} phải từ {low} đến {high}.")
@@ -96,6 +103,8 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
         if path.exists():
             try:
                 value = validate_response(path.read_text(encoding="utf-8"), [row], include_metadata=True)[row["id"]]
+                if is_untranslated(row["source_text"], value["translated_text"], target, glossary):
+                    return None
                 if value["approximate"]:
                     if mode == "strict":
                         return None
@@ -194,7 +203,11 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
             warnings.append("Đang dịch tiếp đoạn này")
         return {**row, "translated_text":text, "warnings":warnings}
 
-    def publish():
+    last_write = [0.0]
+
+    def publish(force=True):
+        import time as _time
+        write = force or _time.monotonic() - last_write[0] >= 1.5
         result = []
         for row in rows:
             children = parts_by_id.get(row["id"], [])
@@ -203,15 +216,19 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
                 if any(p["id"] in approximate_ids for p in children):
                     approximate_ids.add(row["id"])
                 atomic_json(cache_path(row), {"segments": [{"id": row["id"], "translated_text": translated[row["id"]], "approximate":row["id"] in approximate_ids}]})
-            partial_text = " ".join(unit_texts[p["id"]] for p in children if p["id"] in unit_texts)
-            result.append(result_row(row, translated.get(row["id"], partial_text), bool(partial_text and row["id"] not in translated)))
+            if write:
+                partial_text = " ".join(unit_texts[p["id"]] for p in children if p["id"] in unit_texts)
+                result.append(result_row(row, translated.get(row["id"], partial_text), bool(partial_text and row["id"] not in translated)))
         path = workspace / "translation.partial.json"
-        atomic_json(path, {"schema_version": 1, "partial": len(translated) != len(rows),
-                           "translation_config_hash": signature, "source_hash": source_signature,
-                           "completed_segments": len(translated), "total_segments": len(rows),
-                           "completed_parts": len(unit_texts), "total_parts": len(units), "segments": result})
+        if write:
+            # Per-segment caches are always saved; the full partial file is rewritten at most every 1.5 s.
+            last_write[0] = _time.monotonic()
+            atomic_json(path, {"schema_version": 1, "partial": len(translated) != len(rows),
+                               "translation_config_hash": signature, "source_hash": source_signature,
+                               "completed_segments": len(translated), "total_segments": len(rows),
+                               "completed_parts": len(unit_texts), "total_parts": len(units), "segments": result})
         on_progress({"stage": "translate", "completed_segments": len(translated), "total_segments": len(rows),
-                     "completed_parts": len(unit_texts), "total_parts": len(units), "partial_path": str(path)})
+                     "completed_parts": len(unit_texts), "total_parts": len(units), "partial_path": str(path), "partial_written": write})
 
     publish()
     if cache_only:
@@ -250,7 +267,7 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
             token.check()
             approximate_violation=False
             try:
-                accepted = parse_partial(translator.translate(group, context, target, glossary), group)
+                accepted = parse_partial(translator.translate(group, context, target, glossary), group, target, glossary)
                 if mode == "strict" and any(value["approximate"] for value in accepted.values()):
                     approximate_violation=True
                     raise StudioError("invalid_translation", "Provider suy luận gần nghĩa trong chế độ dịch nghiêm ngặt.")
@@ -261,7 +278,7 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
                         unit_texts[unit["id"]] = value["translated_text"]
                         if value["approximate"]:
                             approximate_ids.add(unit["id"])
-                publish()
+                publish(force=False)
                 missing = [u for u in group if u["id"] not in accepted]
                 if missing:
                     process(missing)
@@ -315,8 +332,11 @@ def translate_incrementally(rows, translator, config, workspace, token, on_progr
                 validation.backoff(token, 2 ** attempt)
                 attempt+=1
 
-    for batch in batches:
-        process(batch)
+    try:
+        for batch in batches:
+            process(batch)
+    finally:
+        # Always flush progress on success, cancel or provider error so nothing is lost.
+        publish()
     token.check()
-    publish()
     return validate_segments([result_row(row,translated[row["id"]]) for row in rows])

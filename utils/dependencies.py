@@ -29,6 +29,20 @@ def doctor():
             result["optional_packages"][name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             result["optional_packages"][name] = None
+    cuda_devices = 0
+    try:
+        import ctranslate2
+        cuda_devices = int(ctranslate2.get_cuda_device_count())
+    except Exception:
+        cuda_devices = 0
+    from core.video_encoder import probe_nvenc
+    nvenc = probe_nvenc()
+    result["gpu_acceleration"] = {
+        "stt_cuda_devices": cuda_devices,
+        "stt_cuda_ready": cuda_devices > 0,
+        "nvenc_available": nvenc["available"],
+        "nvenc_note": nvenc["reason"],
+    }
     return result
 
 

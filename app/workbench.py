@@ -1,10 +1,10 @@
 """One native editing surface: projects | video + transcript | tools."""
-from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFontComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLayout, QMenu, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
-    QToolButton, QVBoxLayout, QWidget,
+    QLayout, QLineEdit, QMenu, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
+    QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
 
 
@@ -20,12 +20,23 @@ class VideoPoster(QLabel):
     def setCropMargins(self, top, bottom):
         self.crop_margins = (top / 100, bottom / 100); self.update()
 
-    def setSelectionMode(self, active, region=None):
+    def setBandPreview(self, top=None, bottom=None, sample=""):
+        """Show the black top/bottom bands that 'Dải đen trên / dưới' will burn in (percent of frame height)."""
+        self.band_preview = None if top is None else (top / 100, bottom / 100, sample)
+        self.update()
+
+    def setSelectionMode(self, active, region=None, *, kind="subtitle", preview_text=""):
         self.selecting, self.selection_region, self.drag_anchor = active, region, None
+        self.selection_kind, self.selection_preview_text = kind, preview_text
         self.setCursor(Qt.CursorShape.CrossCursor if active else Qt.CursorShape.ArrowCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         if active: self.setFocus()
         self.update()
+
+    def setPreviewText(self, text):
+        self.selection_preview_text = text
+        if getattr(self, "selecting", False):
+            self.update()
 
     def imageRect(self):
         if not hasattr(self, "original") or self.original.isNull():
@@ -71,6 +82,9 @@ class VideoPoster(QLabel):
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        bands = getattr(self, "band_preview", None)
+        if bands and not self.imageRect().isEmpty():
+            self._paint_bands(*bands)
         if not getattr(self, "selecting", False):
             return
         rect, p = self.imageRect(), QPainter(self)
@@ -82,8 +96,41 @@ class VideoPoster(QLabel):
                 edge = b if a == rect.top() else a
                 p.drawLine(QPointF(rect.left(), edge), QPointF(rect.right(), edge))
         if (r := getattr(self, "selection_region", None)):
-            p.setPen(QPen(QColor("#55D5EF"), 2)); p.setBrush(QColor(30, 180, 220, 45))
-            p.drawRect(QRectF(rect.x() + r["x"] * rect.width(), rect.y() + r["y"] * rect.height(), r["w"] * rect.width(), r["h"] * rect.height()))
+            box = QRectF(rect.x() + r["x"] * rect.width(), rect.y() + r["y"] * rect.height(), r["w"] * rect.width(), r["h"] * rect.height())
+            if getattr(self, "selection_kind", "subtitle") == "tag":
+                p.setPen(QPen(QColor("#10b981"), 2)); p.setBrush(QColor(15, 23, 42, 165))
+                p.drawRoundedRect(box, 6, 6)
+                lbl = (getattr(self, "selection_preview_text", "") or "@Tagname").strip()
+                if box.width() > 24 and box.height() > 14:
+                    f = QFont(p.font()); f.setBold(True); f.setPixelSize(max(10, min(22, int(box.height() * 0.55))))
+                    p.setFont(f); p.setPen(QColor("#ffffff"))
+                    p.drawText(box.adjusted(4, 0, -4, 0), Qt.AlignmentFlag.AlignCenter, p.fontMetrics().elidedText(lbl, Qt.TextElideMode.ElideRight, max(8, int(box.width() - 8))))
+            else:
+                p.setPen(QPen(QColor("#55D5EF"), 2)); p.setBrush(QColor(30, 180, 220, 45))
+                p.drawRect(box)
+
+    def _paint_bands(self, top, bottom, sample):
+        rect, p = self.imageRect(), QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f = QFont(p.font()); f.setBold(True)
+        for frac, label, is_bottom in ((top, "Dải đen trên", False), (bottom, "Dải đen dưới · vùng đặt phụ đề", True)):
+            h = rect.height() * frac
+            if h < 1:
+                continue
+            box = QRectF(rect.left(), rect.bottom() - h if is_bottom else rect.top(), rect.width(), h)
+            p.fillRect(box, QColor(0, 0, 0, 215))
+            p.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
+            edge = box.top() if is_bottom else box.bottom()
+            p.drawLine(QPointF(rect.left(), edge), QPointF(rect.right(), edge))
+            f.setPixelSize(max(10, min(13, int(h * 0.28)))); p.setFont(f); p.setPen(QColor("#fbbf24"))
+            tag = f"{label} · {round(frac * 100)}%"
+            p.drawText(box.adjusted(8, 3, -8, -3), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, tag)
+            if is_bottom and sample and h > 18:
+                # Approximate rendered caption size: chosen 1080p pixel size scaled to the shown frame.
+                f2 = QFont(p.font()); f2.setPixelSize(max(9, int(sample[1] * rect.height() / 1080)))
+                p.setFont(f2); p.setPen(QColor("#ffffff"))
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, p.fontMetrics().elidedText(sample[0], Qt.TextElideMode.ElideRight, int(box.width() - 16)))
+        p.end()
 
     def setImage(self, pixmap):
         self.original = pixmap; self._smooth_timer.stop(); self.updateImage(smooth=True)
@@ -91,7 +138,10 @@ class VideoPoster(QLabel):
     def updateImage(self, smooth=True):
         if hasattr(self, "original") and not self.original.isNull() and self.width() > 0 and self.height() > 0:
             mode = Qt.TransformationMode.SmoothTransformation if smooth else Qt.TransformationMode.FastTransformation
-            self.setPixmap(self.original.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio, mode))
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            scaled = self.original.scaled(self.size() * dpr, Qt.AspectRatioMode.KeepAspectRatio, mode)
+            scaled.setDevicePixelRatio(dpr)
+            self.setPixmap(scaled)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -149,12 +199,12 @@ def build_workbench(w):
     from app.views import Disclosure, button, card, combo, form_box, label, scroll_area, spin
 
     central = QWidget()
-    outer = QVBoxLayout(central); outer.setContentsMargins(10, 8, 10, 6); outer.setSpacing(8)
+    outer = QVBoxLayout(central); outer.setContentsMargins(8, 6, 8, 4); outer.setSpacing(6)
 
     # Top Studio Toolbar
     top_bar = QFrame(); top_bar.setObjectName("topBar")
-    toolbar = QHBoxLayout(top_bar); toolbar.setContentsMargins(12, 6, 12, 6); toolbar.setSpacing(8)
-    brand_badge = QLabel("AV"); brand_badge.setObjectName("brandIcon"); brand_badge.setAlignment(Qt.AlignmentFlag.AlignCenter); brand_badge.setFixedSize(26, 24)
+    toolbar = QHBoxLayout(top_bar); toolbar.setContentsMargins(10, 5, 10, 5); toolbar.setSpacing(6)
+    brand_badge = QLabel("AV"); brand_badge.setObjectName("brandIcon"); brand_badge.setAlignment(Qt.AlignmentFlag.AlignCenter); brand_badge.setFixedSize(24, 24)
     brand = label("AI Video Studio", "brandTitle"); brand.setWordWrap(False)
     w.header_status_pill = label("Sẵn sàng", "headerPill"); w.header_status_pill.setWordWrap(False)
     for item in (brand_badge, brand, w.header_status_pill): toolbar.addWidget(item)
@@ -164,14 +214,14 @@ def build_workbench(w):
         w.source_bar.setVisible(not w.source_bar.isVisible())
         if w.source_bar.isVisible(): w.source.setFocus(); w.source.selectAll()
 
-    w.add_video_button = QToolButton(); w.add_video_button.setObjectName("splitButton"); w.add_video_button.setText("+ Thêm video")
-    w.add_video_button.setCursor(Qt.CursorShape.PointingHandCursor); w.add_video_button.setToolTip("Chọn file video trên máy hoặc mở menu nhập URL")
+    w.add_video_button = QToolButton(); w.add_video_button.setObjectName("splitButton"); w.add_video_button.setText("+ Thêm")
+    w.add_video_button.setCursor(Qt.CursorShape.PointingHandCursor); w.add_video_button.setToolTip("Chọn file video trên máy hoặc mở thanh nhập URL")
     w.add_video_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup); w.add_video_button.clicked.connect(w.choose_source)
     add_menu = QMenu(w.add_video_button)
     add_menu.addAction("Chọn file trên máy…", w.choose_source); add_menu.addAction("Nhập đường dẫn URL…", toggle_source)
     w.add_video_button.setMenu(add_menu)
 
-    w.url_button = button("Nhập URL", toggle_source); w.url_button.setToolTip("Dán đường dẫn YouTube, Bilibili hoặc Douyin")
+    w.url_button = button("URL", toggle_source, compact=True); w.url_button.setToolTip("Dán đường dẫn YouTube, Bilibili hoặc Douyin")
     w.layout_menu_button = QToolButton(); w.layout_menu_button.setObjectName("menuPill"); w.layout_menu_button.setText("Bố cục")
     w.layout_menu_button.setCursor(Qt.CursorShape.PointingHandCursor); w.layout_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
     layout_menu = QMenu(w.layout_menu_button)
@@ -180,7 +230,7 @@ def build_workbench(w):
     layout_menu.addSeparator(); layout_menu.addAction("Cài đặt…", lambda: w.tabs.setCurrentIndex(4))
     w.layout_menu_button.setMenu(layout_menu)
 
-    w.seo_button = button("SEO YouTube…", w.open_youtube_seo); w.seo_button.setEnabled(False)
+    w.seo_button = button("SEO YouTube", w.open_youtube_seo, compact=True); w.seo_button.setEnabled(False)
     w.seo_button.setToolTip("Tạo tiêu đề, mô tả, mốc thời gian, hashtag & tags chuẩn SEO YouTube (bằng AI hoặc copy prompt miễn phí)")
     w.export_button = button("Xuất video…", w.export_selected, primary=True); w.export_button.setEnabled(False)
     w.export_button.setToolTip("Xuất Bản sửa thành MP4 H.264/AAC. Cần có Bản sửa hợp lệ.")
@@ -216,7 +266,7 @@ def build_workbench(w):
     tools.addWidget(w.tool_stack, 1)
     for idx, (pane, stretch) in enumerate(((w.task_pane, 0), (preview, 1), (w.tool_pane, 0))):
         w.workspace_splitter.addWidget(pane); w.workspace_splitter.setStretchFactor(idx, stretch)
-    w.workspace_splitter.setSizes([240, 810, 340])
+    w.workspace_splitter.setSizes([220, 860, 320])
 
     # Bottom Dock: Timeline & Transcript
     w.center_splitter = QSplitter(Qt.Orientation.Vertical); w.center_splitter.setChildrenCollapsible(False)
@@ -224,7 +274,7 @@ def build_workbench(w):
     w.timeline = TimelinePanel(); w.edit_dock.addTab(w.timeline, "Timeline"); w.edit_dock.addTab(w.tabs.widget(2), "Lời thoại")
     w.edit_dock.setCurrentIndex(1)
     w.center_splitter.addWidget(w.workspace_splitter); w.center_splitter.addWidget(w.edit_dock)
-    w.center_splitter.setSizes([485, 315]); w.center_splitter.setStretchFactor(0, 3); w.center_splitter.setStretchFactor(1, 1)
+    w.center_splitter.setSizes([515, 285]); w.center_splitter.setStretchFactor(0, 3); w.center_splitter.setStretchFactor(1, 1)
     outer.addWidget(w.center_splitter, 1)
 
     w.timeline.canvas.seekRequested.connect(w.seek_video)
@@ -235,37 +285,80 @@ def build_workbench(w):
     w.player.durationChanged.connect(w.timeline.set_duration)
     w.editor.currentCellChanged.connect(lambda row, *_: w.highlight_timeline_segment(row))
 
-    # Saved Task Tools
+    # Saved Task Tools: one header + step rail (Nhận diện → Dịch → Giọng → Phụ đề → Xuất) + one page per step
     w.task_tools = QWidget()
     layout = QVBoxLayout(w.task_tools); layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-    layout.setContentsMargins(0, 2, 4, 4); layout.setSpacing(10)
+    layout.setContentsMargins(0, 2, 4, 4); layout.setSpacing(8)
     w.task_context = label("", "sectionTitle"); w.task_context.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     w.task_context.hide(); layout.addWidget(w.task_context)
 
-    wf_card, wf = card()
-    eyebrow = label("QUY TRÌNH THỦ CÔNG", "eyebrow"); eyebrow.setWordWrap(False); wf.addWidget(eyebrow)
-    w.task_state_label = label("", "statusBadge"); wf.addWidget(w.task_state_label)
-    w.work_transcribe = button("1. Nhận diện lời thoại", w.recognize_selected)
-    w.work_translate = w.translate_button; w.work_translate.setText("Dịch sang tiếng Việt…")
-    w.work_narrate = w.narrate_button; w.work_narrate.setText("Tạo thuyết minh…")
+    head_card, head = card()
+    wf_hdr = QHBoxLayout(); wf_hdr.setContentsMargins(0, 0, 0, 0); wf_hdr.setSpacing(6)
+    eyebrow = label("TRẠNG THÁI", "eyebrow"); eyebrow.setWordWrap(False)
+    w.task_state_label = label("", "statusBadge"); w.task_state_label.setWordWrap(False)
+    wf_hdr.addWidget(eyebrow); wf_hdr.addStretch(1); wf_hdr.addWidget(w.task_state_label)
+    head.addLayout(wf_hdr)
     w.work_continue = button("Tiếp tục task", w.continue_selected, primary=True)
     w.work_stop = w.stop_review_button
+    for ctl in (w.work_continue, w.work_stop, w.review_error):
+        ctl.setParent(head_card); head.addWidget(ctl)
+    layout.addWidget(head_card)
+
+    w.step_rail = QFrame(); w.step_rail.setObjectName("stepRail")
+    rail = QVBoxLayout(w.step_rail); rail.setContentsMargins(4, 4, 4, 4); rail.setSpacing(2)
+    w.tool_steps = QStackedWidget(); w.tool_steps.setObjectName("stepPages")
+    w.step_buttons, w.step_titles = [], ["Nhận diện lời thoại", "Dịch và duyệt", "Giọng thuyết minh", "Phụ đề và tagname", "Xuất và đăng YouTube"]
+
+    def show_step(index):
+        w.tool_steps.setCurrentIndex(index)
+        for i, b in enumerate(w.step_buttons): b.setChecked(i == index)
+    w.show_step = show_step
+
+    def step_page(index, hint):
+        b = QPushButton(f"{index + 1}   {w.step_titles[index]}"); b.setObjectName("stepButton"); b.setCheckable(True)
+        b.setCursor(Qt.CursorShape.PointingHandCursor); b.clicked.connect(lambda _=False, i=index: show_step(i))
+        rail.addWidget(b); w.step_buttons.append(b)
+        page = QWidget(); body = QVBoxLayout(page); body.setContentsMargins(2, 6, 2, 2); body.setSpacing(8)
+        tip = label(hint, "compactHint"); body.addWidget(tip)
+        w.tool_steps.addWidget(page)
+        return body
+
+    # 1. Recognition
+    body = step_page(0, "Nhận diện lời gốc có mốc thời gian (Whisper + OCR phụ đề gốc nếu bật trong Cài đặt).")
+    w.work_transcribe = button("Nhận diện lời thoại", w.recognize_selected, primary=True)
+    w.recognize_again_button = button("Nhận diện lại lời gốc…", w.recognize_selected)
+    for ctl in (w.work_transcribe, w.recognize_again_button): body.addWidget(ctl)
+
+    # 2. Translation and review
+    body = step_page(1, "Sửa bản dịch ở tab Lời thoại bên dưới, rồi bấm Duyệt để mở bước tạo giọng.")
+    w.work_translate = w.translate_button; w.work_translate.setText("Dịch sang tiếng Việt…")
+    w.task_advanced = Disclosure("Dịch lại · nâng cao")
+    w.retranslate_button = button("Dịch lại toàn bộ lời thoại…", w.retranslate_selected)
+    w.retranslate_button.setToolTip("Dịch mới từ lời gốc hiện tại, sao lưu bản dịch cũ; cần xác nhận API cloud.")
+    w.task_advanced.content.addWidget(w.retranslate_button)
+    for ctl in (w.work_translate, w.resume_review_button, w.task_advanced):
+        ctl.setParent(None); body.addWidget(ctl)
+
+    # 3. Voice
+    body = step_page(2, "Gửi một SRT tới AI33, căn đúng timeline rồi trộn với nhạc nền. Hoặc dùng file giọng có sẵn.")
+    w.work_narrate = w.narrate_button; w.work_narrate.setText("Tạo thuyết minh…")
     w.work_listen = button("Xem / nghe Bản sửa", lambda: w.listen_narration(w.selected_job()) if w.selected_job() else None, primary=True)
     w.work_listen.setParent(w.task_tools); w.work_listen.hide()
     w.import_voice_button = button("Thêm file thuyết minh…", w.import_narration_selected)
     w.import_voice_button.setToolTip("Ghép WAV, MP3, M4A… từ 00:00. Xử lý trên máy, không cần bản dịch hoặc API key.")
-    for ctl in (w.work_transcribe, w.work_translate, w.work_narrate, w.resume_review_button, w.work_continue, w.work_stop, w.import_voice_button, w.review_error):
-        ctl.setParent(wf_card); wf.addWidget(ctl)
-    layout.addWidget(wf_card)
+    w.work_remix = button("Trộn lại âm thanh · không tạo giọng", w.remix_selected); w.work_remix.hide()
+    w.audio_qa_label = label("", "qaBadge"); w.audio_qa_label.hide()
+    for ctl in (w.work_narrate, w.import_voice_button, w.work_remix, w.audio_qa_label):
+        ctl.setParent(None); body.addWidget(ctl)
 
-    # Subtitles Card
-    sub_card, sub_body = card()
-    w.region_subtitle_tools = Disclosure("Phụ đề tiếng Việt")
-    w.region_select_button = button("1. Kéo chọn vùng trên video", w.begin_region_subtitles)
+    # 4. Subtitles and channel tag
+    body = step_page(3, "Kéo chọn vùng trên video để che chữ gốc và đặt phụ đề Việt; thêm tagname kênh nếu cần.")
+    w.region_subtitle_tools = Disclosure("Phụ đề tiếng Việt", expanded=True)
+    w.region_select_button = button("Kéo chọn vùng trên video", w.begin_region_subtitles)
     w.region_subtitle_status = label("Chọn vùng cần làm mờ và đặt phụ đề trên hình video.")
     w.region_subtitle_mask = combo((("Làm mờ", "blur"), ("Phủ đen", "black"), ("Dải đen trên / dưới", "bands")))
     w.region_subtitle_size = spin(24, 96, 44, min_height=30)
-    w.region_subtitle_size.setToolTip("Cỡ chữ tối đa; app tự xuống dòng và giảm cỡ trong giới hạn khi cần để vừa vùng.")
+    w.region_subtitle_size.setToolTip("Cỡ chữ cho video 1080p. Câu quá dài được tách theo thời gian thay vì thu nhỏ chữ.")
     w.region_subtitle_blur = spin(2, 40, 18, min_height=30)
     w.region_subtitle_font = QFontComboBox(); w.region_subtitle_font.setCurrentFont(QFont("Segoe UI"))
     w.subtitle_font_color = "#FFFFFF"
@@ -275,13 +368,12 @@ def build_workbench(w):
     w.region_subtitle_tools.content.addWidget(w.region_select_button)
     w.region_subtitle_tools.content.addWidget(w.region_subtitle_status)
     w.region_subtitle_tools.content.addLayout(w.subtitle_fields)
-
     w.subtitle_bands = QWidget(); bl = QVBoxLayout(w.subtitle_bands); bl.setContentsMargins(0, 0, 0, 0); bl.setSpacing(6)
     w.region_band_top, w.region_band_bottom = spin(0, 40, 6, " %", 30), spin(8, 40, 10, " %", 30)
+    for ctl in (w.region_band_top, w.region_band_bottom, w.region_subtitle_size): ctl.valueChanged.connect(w.update_band_preview)
     bl.addLayout(form_box(("Dải đen trên", w.region_band_top), ("Dải đen dưới", w.region_band_bottom)))
     bl.addWidget(label("Giữ khung hình · phụ đề trong dải dưới.")); w.subtitle_bands.hide()
     w.region_subtitle_tools.content.addWidget(w.subtitle_bands)
-
     w.subtitle_crop_tools = Disclosure("Cắt hình thật · nâng cao")
     w.region_crop_top, w.region_crop_bottom = spin(0, 40, 0, " %", 30), spin(0, 40, 0, " %", 30)
     for ctl in (w.region_crop_top, w.region_crop_bottom): ctl.valueChanged.connect(w.update_subtitle_effect_controls)
@@ -289,44 +381,87 @@ def build_workbench(w):
     w.subtitle_crop_tools.content.addWidget(label("Cắt khỏi khung hình, giảm chiều cao video. Đường nét đứt hiện khi chọn vùng phụ đề."))
     w.region_subtitle_tools.content.addWidget(w.subtitle_crop_tools)
     w.region_subtitle_mask.currentIndexChanged.connect(w.update_subtitle_effect_controls)
-    w.region_subtitle_apply = button("2. Áp dụng phụ đề", w.apply_region_subtitles, primary=True)
+    w.region_subtitle_apply = button("Áp dụng phụ đề", w.apply_region_subtitles, primary=True)
     w.region_subtitle_remove = button("Khôi phục hình gốc", lambda: w.apply_region_subtitles(remove=True))
     w.region_subtitle_remove.setToolTip("Bỏ phụ đề thêm, vùng che và crop; giữ âm thanh đã trộn.")
     w.region_subtitle_cancel = button("Hủy chọn vùng", w.cancel_region_selection)
-    for ctl in (w.region_subtitle_remove, w.region_subtitle_cancel): w.region_subtitle_tools.content.addWidget(ctl)
-    sub_body.addWidget(w.region_subtitle_tools); layout.addWidget(sub_card)
+    for ctl in (w.region_subtitle_apply, w.region_subtitle_remove, w.region_subtitle_cancel): w.region_subtitle_tools.content.addWidget(ctl)
+    body.addWidget(w.region_subtitle_tools)
 
-    # Advanced Actions Card
-    adv_card, adv_body = card()
-    w.task_advanced = Disclosure("Thao tác khác")
-    w.recognize_again_button = button("Nhận diện lại lời gốc…", w.recognize_selected)
-    w.retranslate_button = button("Dịch lại toàn bộ lời thoại…", w.retranslate_selected)
-    w.retranslate_button.setToolTip("Dịch mới từ lời gốc hiện tại, sao lưu bản dịch cũ; cần xác nhận API cloud.")
-    w.work_remix = button("Trộn lại âm thanh · không tạo giọng", w.remix_selected); w.work_remix.hide()
-    w.audio_qa_label = label("", "qaBadge"); w.audio_qa_label.hide()
-    for ctl in (w.recognize_again_button, w.retranslate_button, w.work_remix, w.audio_qa_label, button("Mở thư mục kết quả", w.open_folder)):
-        w.task_advanced.content.addWidget(ctl)
-    adv_body.addWidget(w.task_advanced); layout.addWidget(adv_card); layout.addStretch(1)
+    from core.channel_tag import TAG_BG_MODES
+    w.channel_tag_tools = Disclosure("Tagname kênh")
+    w.tag_text = QLineEdit(); w.tag_text.setPlaceholderText("Ví dụ: @TenKenhVN")
+    w.tag_text.textChanged.connect(w.update_channel_tag_controls)
+    w.tag_select_button = button("Kéo chọn vùng trên video", w.begin_channel_tag)
+    w.tag_status = label("Nhập tên kênh rồi kéo chọn vị trí trên hình video.", "compactHint")
+    w.tag_bg_mode = combo([(text, key) for key, text in TAG_BG_MODES])
+    w.tag_size = spin(16, 96, 32, min_height=28)
+    w.tag_opacity = spin(20, 100, 85, " %", 28)
+    w.tag_font = QFontComboBox(); w.tag_font.setCurrentFont(QFont("Segoe UI"))
+    w.tag_font_color = "#FFFFFF"
+    w.tag_color_btn = button("#FFFFFF", w.choose_tag_color)
+    w.tag_fields = form_box(("Tên kênh", w.tag_text), ("Kiểu nền", w.tag_bg_mode), ("Cỡ chữ", w.tag_size),
+                            ("Độ đậm", w.tag_opacity), ("Phông chữ", w.tag_font), ("Màu chữ", w.tag_color_btn))
+    w.tag_apply_button = button("Áp dụng tagname", w.apply_channel_tag, primary=True)
+    w.tag_save_default_button = button("Lưu mẫu kênh", w.save_channel_tag_default, compact=True)
+    w.tag_save_default_button.setToolTip("Lưu tên kênh, kiểu hiển thị và vị trí vùng để dùng nhanh cho các video sau.")
+    w.tag_remove_button = button("Gỡ tagname", lambda: w.apply_channel_tag(remove=True))
+    w.tag_cancel_button = button("Hủy chọn vùng", w.cancel_region_selection)
+    w.channel_tag_tools.content.addWidget(w.tag_select_button)
+    w.channel_tag_tools.content.addWidget(w.tag_status)
+    w.channel_tag_tools.content.addLayout(w.tag_fields)
+    tag_actions = QHBoxLayout(); tag_actions.setSpacing(6)
+    tag_actions.addWidget(w.tag_apply_button, 1); tag_actions.addWidget(w.tag_save_default_button)
+    w.channel_tag_tools.content.addLayout(tag_actions)
+    for ctl in (w.tag_remove_button, w.tag_cancel_button): w.channel_tag_tools.content.addWidget(ctl)
+    w.tag_remove_button.hide(); w.tag_cancel_button.hide()
+    body.addWidget(w.channel_tag_tools)
+
+    # 5. Export and publish
+    body = step_page(4, "Xuất MP4 H.264/AAC giữ độ phân giải và FPS. Preview tạm được tự dọn sau khi xuất thành công.")
+    w.export_step_button = button("Xuất video MP4…", w.export_selected, primary=True); w.export_step_button.setEnabled(False)
+    w.seo_step_button = button("Tạo tiêu đề, mô tả, hashtag YouTube…", w.open_youtube_seo); w.seo_step_button.setEnabled(False)
+    w.clean_preview_step_button = button("Dọn preview của task này", lambda: w.task_action(w.selected_job(), "clean_preview") if w.selected_job() else None)
+    for ctl in (w.export_step_button, w.seo_step_button, button("Mở thư mục kết quả", w.open_folder), w.clean_preview_step_button):
+        body.addWidget(ctl)
+    class EnabledMirror(QObject):
+        """Keep step-page shortcuts enabled exactly like the top-bar buttons they mirror."""
+        def __init__(self, source, target):
+            super().__init__(source); self.target = target; source.installEventFilter(self)
+            target.setEnabled(source.isEnabled())
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.EnabledChange: self.target.setEnabled(obj.isEnabled())
+            return False
+    w._mirrors = [EnabledMirror(w.export_button, w.export_step_button), EnabledMirror(w.seo_button, w.seo_step_button)]
+
+    # Expanding a section from code (or tests) brings its step to the front.
+    for section, index in ((w.region_subtitle_tools, 3), (w.channel_tag_tools, 3), (w.task_advanced, 1)):
+        def expand(expanded, section=section, index=index, original=section.setExpanded):
+            original(expanded)
+            if expanded: show_step(index)
+        section.setExpanded = expand
+    layout.addWidget(w.step_rail); layout.addWidget(w.tool_steps); layout.addStretch(1)
+    show_step(0)
 
     # Pinned Automatic Pipeline Card
     w.automatic_controls = QFrame(); w.automatic_controls.setObjectName("accentCard")
     auto_lay = QVBoxLayout(w.automatic_controls); auto_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-    auto_lay.setContentsMargins(10, 6, 10, 6); auto_lay.setSpacing(4)
+    auto_lay.setContentsMargins(10, 7, 10, 7); auto_lay.setSpacing(5)
     auto_title = label("XỬ LÝ TỰ ĐỘNG", "eyebrowAccent"); auto_title.setWordWrap(False)
     w.automatic_subtitles.setParent(w.automatic_controls)
     w.automatic_start = button("Xử lý tự động…", w.automatic_selected, primary=True); w.automatic_start.setMinimumHeight(30); w.automatic_start.setEnabled(False)
+    w.automatic_start.setToolTip("Nhận diện + OCR → dịch → AI33 → ghép âm → phụ đề. Dừng ở Bản sửa, xuất MP4 thủ công.")
     w.automatic_continue = button("Tiếp tục xử lý tự động", w.resume_automatic, primary=True); w.automatic_continue.setMinimumHeight(30); w.automatic_continue.hide()
-    w.automatic_hint = label("Nhập/tải video trước, sau đó bấm Xử lý tự động. Xuất video thủ công."); w.automatic_hint.setMinimumHeight(30)
+    w.automatic_hint = label("Nhập/tải video trước, sau đó bấm Xử lý tự động. Xuất video thủ công."); w.automatic_hint.setObjectName("compactHint")
     for ctl in (auto_title, w.automatic_subtitles, w.automatic_start, w.automatic_continue, w.automatic_hint): auto_lay.addWidget(ctl)
 
     w.task_tools_scroll = scroll_area(w.task_tools)
     p0 = w.tabs.widget(0).layout()
     p0.insertWidget(0, w.automatic_controls); p0.insertWidget(1, w.task_tools_scroll, 1)
-    p0.insertWidget(2, w.metadata_section); p0.insertWidget(3, w.region_subtitle_apply)
-    w.region_subtitle_apply.hide(); w.task_tools.hide(); w.task_tools_scroll.hide()
-    w.region_subtitle_tools.header.toggled.connect(lambda expanded: w.region_subtitle_apply.setVisible(expanded and not w.draft_active))
+    p0.insertWidget(2, w.metadata_section)
+    w.task_tools.hide(); w.task_tools_scroll.hide()
     for lbl in (w.review_label, w.preview_caption): lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    w.review_label.hide(); w.settings_caption.hide(); w.tabs.widget(4).layout().setContentsMargins(4, 4, 4, 4)
+    w.review_label.hide(); w.settings_caption.hide(); w.settings_heading.hide(); w.tabs.widget(4).layout().setContentsMargins(4, 4, 4, 4)
 
     # Settings Navigation
     w.settings_navigation = combo([(w.settings_sections.tabText(i), i) for i in range(w.settings_sections.count())])
