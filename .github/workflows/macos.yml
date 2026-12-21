@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
 
 concurrency:
   group: macos-${{ github.ref }}
