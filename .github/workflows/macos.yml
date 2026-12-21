@@ -74,7 +74,7 @@ jobs:
           status=${PIPESTATUS[0]}
           [ "$status" = 0 ] || python3 .github/annotate_tail.py build.log build-tail 120 15
           exit $status
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: AIVideoStudio-macOS
           path: dist/AIVideoStudio-*-macOS-*.zip

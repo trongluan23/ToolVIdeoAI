@@ -340,7 +340,10 @@ def test_drag_region_apply_same_job_and_clear(window, media, monkeypatch):
     run_job(window.repo,window.workspace,job,CancellationToken())
     window.refresh_jobs()
     assert "đã bỏ phụ đề" in window.task_status(window.repo.get(job))
-    assert Path(first).is_file() and len(window.repo.list()) == 1
+    assert Path(window.repo.artifact(job,"preview")["path"]).is_file() and len(window.repo.list()) == 1
+    # The superseded preview is pruned; on Windows the player still holds it open, so it is queued for a later delete.
+    pending = window.workspace.root / "pending-deletes.json"
+    assert not Path(first).exists() or str(Path(first).resolve()) in json.loads(pending.read_text(encoding="utf-8"))
     # A local caption retry must never request translation/TTS cloud consent.
     from core.region_subtitles import prepare_region_subtitles
     prepare_region_subtitles(window.repo,window.workspace,job,{"x":.05,"y":.65,"w":.9,"h":.35})
