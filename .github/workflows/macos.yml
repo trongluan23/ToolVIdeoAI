@@ -40,8 +40,9 @@ jobs:
           status=${PIPESTATUS[0]}
           # Failure details as annotations, readable without signing in to GitHub.
           if [ "$status" != 0 ]; then
-            grep -E "^(FAILED|ERROR) " pytest.log | head -40 | while IFS= read -r line; do echo "::error title=pytest::${line:0:900}"; done
-            python .github/annotate_tail.py pytest.log pytest-tail
+            grep -E "^(FAILED|ERROR) " pytest.log > failed.log
+            python .github/annotate_tail.py failed.log pytest-failed 80
+            python .github/annotate_tail.py pytest.log pytest-tail 240
           fi
           exit $status
 
@@ -67,7 +68,7 @@ jobs:
           set +e
           bash packaging/build_macos.sh 2>&1 | tee build.log
           status=${PIPESTATUS[0]}
-          [ "$status" = 0 ] || python3 .github/annotate_tail.py build.log build-tail
+          [ "$status" = 0 ] || python3 .github/annotate_tail.py build.log build-tail 360
           exit $status
       - uses: actions/upload-artifact@v5
         with:
