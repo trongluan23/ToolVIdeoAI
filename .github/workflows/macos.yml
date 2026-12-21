@@ -33,7 +33,17 @@ jobs:
       - name: Doctor
         run: python main.py doctor
       - name: Tests
-        run: python -m pytest -q -p no:cacheprovider
+        shell: bash
+        run: |
+          set +e
+          python -m pytest -q -p no:cacheprovider -rfE --tb=short 2>&1 | tee pytest.log
+          status=${PIPESTATUS[0]}
+          # Failure details as annotations, readable without signing in to GitHub.
+          if [ "$status" != 0 ]; then
+            grep -E "^(FAILED|ERROR) " pytest.log | head -40 | while IFS= read -r line; do echo "::error title=pytest::${line:0:900}"; done
+            python .github/annotate_tail.py pytest.log pytest-tail
+          fi
+          exit $status
 
   package:
     runs-on: macos-latest
@@ -52,7 +62,13 @@ jobs:
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install -e ".[desktop,speech,translation,ocr,narration,render,separation,build]"
       - name: Build, sign ad-hoc and smoke-test the .app
-        run: bash packaging/build_macos.sh
+        shell: bash
+        run: |
+          set +e
+          bash packaging/build_macos.sh 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          [ "$status" = 0 ] || python3 .github/annotate_tail.py build.log build-tail
+          exit $status
       - uses: actions/upload-artifact@v5
         with:
           name: AIVideoStudio-macOS
