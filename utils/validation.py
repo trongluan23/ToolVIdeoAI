@@ -47,6 +47,16 @@ def normalize_source_url(url):
     return url
 
 
+# Proxy apps in "fake-ip" mode (ClashX, Surge, Shadowrocket..., common on macOS) answer DNS with addresses from the
+# RFC 2544 benchmark range and route the real connection themselves. It is never a LAN, so a resolved name may use it.
+PROXY_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")
+
+
+def resolved_address_allowed(address):
+    ip = ipaddress.ip_address(address)
+    return ip.is_global or ip in PROXY_FAKE_IP
+
+
 def validate_url(url, *, source=True, resolve=True):
     try:
         parts = urlsplit(url)
@@ -70,6 +80,6 @@ def validate_url(url, *, source=True, resolve=True):
             addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
         except OSError:
             raise StudioError("dns_failed", "Không phân giải được tên miền; kiểm tra kết nối Internet.") from None
-        if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+        if not addresses or any(not resolved_address_allowed(a[4][0]) for a in addresses):
             raise StudioError("unsafe_address", "Tên miền trỏ tới địa chỉ local/private.")
     return url

@@ -39,6 +39,23 @@ with tempfile.TemporaryDirectory(prefix="studio đóng gói ", ignore_cleanup_er
         assert Path(info["tools"][tool]["path"]).is_relative_to(app), info["tools"]
     assert all(info["optional_packages"].values()), info["optional_packages"]
     print("doctor: bundled ffmpeg/ffprobe and all optional packages found")
+
+    checks = json.loads(run("app.cli", "doctor", "--check-https", "https://pypi.org/", "--check-webengine", "--check-keyring").stdout)
+    assert checks["https"]["ok"], checks["https"]   # CA bundle works from the frozen app (macOS has no system cert.pem for it)
+    assert checks["webengine"]["ok"], checks["webengine"]   # embedded Chromium used by the Douyin downloader starts
+    assert checks["keyring"]["ok"], checks["keyring"]   # API keys go to the OS store (Credential Manager / Keychain)
+    print(f"https/webengine/keyring: ok ({checks['keyring']['store']}, tls {checks['tls']})")
+
+    # Real Douyin lookup: informational, since a CI machine abroad may get a captcha. It must never fail on TLS or a crash.
+    if os.environ.get("SMOKE_DOUYIN_URL"):
+        done = run("app.cli", "--workspace", tmp / "dy", "analyze", os.environ["SMOKE_DOUYIN_URL"], "--confirm-rights", ok=(0, 1, 2))
+        lines = [l for l in done.stderr.splitlines() if l.startswith("{")]
+        outcome = json.loads(lines[-1]) if lines else {"error_code": f"exit {done.returncode}"}
+        code = outcome.get("error_code", "ok") if done.returncode else "ok"
+        print(f"douyin analyze: {code} {outcome.get('message', '')}")
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(f"::notice title=Douyin analyze::{code} {outcome.get('message', '')}")
+        assert code not in ("tls_certificate", "download_failed", "process_failed", "configuration_or_io"), outcome
     if sys.platform == "darwin":
         # Homebrew FFmpeg links dozens of dylibs; every one must point inside the bundle, or it breaks on a clean Mac.
         for tool in ("ffmpeg", "ffprobe"):

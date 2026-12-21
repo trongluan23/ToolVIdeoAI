@@ -60,7 +60,8 @@ def make_seo_generator(provider, model):
     from storage.credentials import get_key
     key = get_key(provider)
     if not key:
-        raise StudioError("missing_api_key", "Chưa có API key trong Windows Credential Manager. Mở Cài đặt để lưu key.")
+        from storage.credentials import store_name
+        raise StudioError("missing_api_key", f"Chưa có API key trong {store_name()}. Mở Cài đặt để lưu key.")
     cls = {"openai": OpenAISeoGenerator, "gemini": GeminiSeoGenerator}.get(provider)
     if not cls:
         raise StudioError("invalid_provider", "Provider AI không được hỗ trợ.")

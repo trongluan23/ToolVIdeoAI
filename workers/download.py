@@ -28,7 +28,9 @@ def safe_error(exc):
     # signed URLs, cookie values or headers. Prefer the actionable final error.
     text = str(exc).lower()
     if any(k in text for k in ("could not copy", "failed to decrypt", "dpapi", "cookie database", "could not find", "permission denied")) and "cookie" in text:
-        return {"code": "cookie_browser_locked", "message": "Không đọc được cookie trực tiếp từ trình duyệt (Chrome/Edge đang mở hoặc mã hóa trên Windows). Hãy chọn Firefox hoặc xuất file cookies.txt (Netscape) trong Cài đặt → Nâng cao."}
+        return {"code": "cookie_browser_locked", "message": "Không đọc được cookie trực tiếp từ trình duyệt (Chrome/Edge đang mở, hoặc cookie được hệ điều hành mã hóa). Hãy chọn Firefox hoặc xuất file cookies.txt (Netscape) trong Cài đặt → Nâng cao."}
+    if "certificate_verify_failed" in text or "certificate verify failed" in text:
+        return {"code": "tls_certificate", "message": "Không xác minh được chứng chỉ HTTPS. Nếu đang dùng VPN/proxy chặn HTTPS, hãy tắt chế độ đó; nếu không, cài lại bản mới nhất của ứng dụng."}
     if any(k in text for k in ("fresh cookies", "cookies are needed", "cookies required", "sign in to confirm", "login required", "s_v_web_id", "need login")):
         return {"code": "cookies_required", "message": "Nền tảng yêu cầu cookie phiên mới (Douyin/Bilibili/YouTube). Hãy bấm “Đăng nhập…” ở thanh URL hoặc Cài đặt → Nâng cao → Đăng nhập Douyin / Bilibili."}
     if any(k in text for k in ("http error 403", "403 forbidden", "http error 412", "precondition failed")):

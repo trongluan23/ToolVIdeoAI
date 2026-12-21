@@ -20,7 +20,11 @@ def parser():
     p.add_argument("--keep-queue", action="store_true", help=argparse.SUPPRESS)
     commands = p.add_subparsers(dest="command", required=True)
     for name, text in (("doctor", "Kiểm tra môi trường"), ("jobs", "Lịch sử công việc"), ("gui", "Mở giao diện desktop PySide6")):
-        commands.add_parser(name, help=text)
+        c = commands.add_parser(name, help=text)
+        if name == "doctor":
+            c.add_argument("--check-https", metavar="URL", help="Thử kết nối HTTPS (kiểm tra chứng chỉ) tới URL")
+            c.add_argument("--check-webengine", action="store_true", help="Thử mở trình duyệt nhúng QtWebEngine (dùng cho Douyin)")
+            c.add_argument("--check-keyring", action="store_true", help="Cho biết kho khóa bảo mật của hệ điều hành có dùng được không")
     defaults = Limits()
     for name in ("analyze", "download", "import", "process"):
         c = commands.add_parser(name)
@@ -103,7 +107,12 @@ def main(argv=None):
         threading.Thread(target=watch_cancel, daemon=True).start()
     try:
         if args.command == "doctor":
-            print(json.dumps(doctor(), ensure_ascii=False, indent=2)); return 0
+            from utils.dependencies import check_https, check_keyring, check_webengine
+            info = doctor()
+            if args.check_https: info["https"] = check_https(args.check_https)
+            if args.check_webengine: info["webengine"] = check_webengine()
+            if args.check_keyring: info["keyring"] = check_keyring()
+            print(json.dumps(info, ensure_ascii=False, indent=2)); return 0
         if args.command not in ("jobs", "seo") and not args.confirm_rights:
             raise StudioError("rights_required", "Cần --confirm-rights để xác nhận quyền tải/chuyển thể nội dung.")
         workspace = Workspace(args.workspace)

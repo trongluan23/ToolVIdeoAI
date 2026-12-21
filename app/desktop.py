@@ -26,6 +26,7 @@ from utils.config import Limits
 from utils.validation import extract_url, normalize_source_url, validate_url
 from utils.runtime import ROOT, default_workspace, module_command
 from utils.subtitle_style import DEFAULT_FONT, portable_font
+from storage.credentials import store_name
 from workers.qt_jobs import JobQueue
 
 STATUS = {"queued": "Đang chờ", "running": "Đang xử lý", "awaiting_review": "Chờ duyệt",
@@ -1442,7 +1443,7 @@ class StudioWindow(QMainWindow):
     def save_tts_key(self):
         try:
             save_key("ai33", self.tts_key.text()); self.tts_key.clear()
-            self.statusBar().showMessage("Đã lưu key AI33 vào Windows Credential Manager; chưa tạo giọng.")
+            self.statusBar().showMessage(f"Đã lưu key AI33 vào {store_name()}; chưa tạo giọng.")
         except Exception as exc: self.error(exc)
 
     def save_tts_settings(self):
@@ -1739,7 +1740,7 @@ class StudioWindow(QMainWindow):
     def save_api_key(self):
         try:
             save_key(self.provider.currentText(), self.api_key.text()); self.api_key.clear()
-            self.statusBar().showMessage("Đã lưu API key vào Windows Credential Manager")
+            self.statusBar().showMessage(f"Đã lưu API key vào {store_name()}")
         except Exception as exc: self.error(exc)
 
     def choose_cookie_file(self):
@@ -1927,6 +1928,9 @@ def main(workspace=None):
     except Exception as exc:
         QMessageBox.critical(None, "Không mở được AI Video Studio", str(exc) if isinstance(exc, StudioError) else "Kiểm tra workspace và dependency.")
         return 1
+    if sys.platform == "darwin":
+        from app.mac_menu import install_mac_menu
+        install_mac_menu(window)
     window.show()
     return app.exec()
 

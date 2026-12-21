@@ -67,6 +67,8 @@ jobs:
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install -e ".[desktop,speech,translation,ocr,narration,render,separation,build]"
       - name: Build, sign ad-hoc and smoke-test the .app
+        env:
+          SMOKE_DOUYIN_URL: https://www.douyin.com/video/7720547540264930586
         shell: bash
         run: |
           set +e

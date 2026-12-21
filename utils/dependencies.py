@@ -43,7 +43,60 @@ def doctor():
         "nvenc_available": nvenc["available"],
         "nvenc_note": nvenc["reason"],
     }
+    import os
+    import ssl
+    paths = ssl.get_default_verify_paths()
+    result["tls"] = {"ssl_cert_file": os.environ.get("SSL_CERT_FILE"), "default_cafile": paths.cafile,
+                     "ca_file_found": bool(os.environ.get("SSL_CERT_FILE") and os.path.isfile(os.environ["SSL_CERT_FILE"]))
+                     or bool(paths.cafile and os.path.isfile(paths.cafile)) or os.name == "nt"}
     return result
+
+
+def check_https(url, timeout=20):
+    """Open one HTTPS URL with certificate verification, the way the Douyin/AI33 code does."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    try:
+        request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=timeout, context=ssl.create_default_context()) as resp:
+            return {"ok": True, "status": resp.status}
+    except urllib.error.HTTPError as exc:
+        return {"ok": True, "status": exc.code}  # TLS handshake worked; the server answered.
+    except Exception as exc:
+        return {"ok": False, "error": type(exc).__name__, "certificate_error": "CERTIFICATE_VERIFY_FAILED" in str(exc)}
+
+
+def check_webengine(timeout_ms=30000):
+    """Load a local page in an offscreen QtWebEngine view, as the Douyin downloader does."""
+    try:
+        from PySide6.QtCore import QEventLoop, QTimer, Qt
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        return {"ok": False, "error": f"ImportError: {exc}"}
+    app = QApplication.instance() or QApplication(["webengine-check"])
+    view = QWebEngineView(); view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True); view.resize(320, 240); view.show()
+    loop, state = QEventLoop(), {"loaded": None, "title": None}
+    def loaded(ok):
+        state["loaded"] = ok
+        view.page().runJavaScript("document.title", lambda title: (state.update(title=title), loop.quit()))
+    view.loadFinished.connect(loaded)
+    QTimer.singleShot(timeout_ms, loop.quit)
+    view.setHtml("<html><head><title>studio-ok</title></head><body>ok</body></html>")
+    loop.exec()
+    view.close(); view.deleteLater(); app.processEvents()
+    return {"ok": bool(state["loaded"]) and state["title"] == "studio-ok", **state}
+
+
+def check_keyring():
+    try:
+        from storage.credentials import keyring_backend, store_name
+        backend = keyring_backend()
+        return {"ok": True, "store": store_name(), "backend": type(backend).__module__}
+    except Exception as exc:
+        import keyring
+        return {"ok": False, "store": None, "backend": type(keyring.get_keyring()).__module__, "error": str(exc)}
 
 
 def require_media_tools():

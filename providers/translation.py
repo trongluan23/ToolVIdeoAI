@@ -118,7 +118,8 @@ def make_translator(provider, model, max_output_tokens=4096, uncertainty_mode="s
     from storage.credentials import get_key
     key = get_key(provider)
     if not key:
-        raise StudioError("missing_api_key", "Chưa có API key trong Windows Credential Manager. Mở Cài đặt để lưu key.")
+        from storage.credentials import store_name
+        raise StudioError("missing_api_key", f"Chưa có API key trong {store_name()}. Mở Cài đặt để lưu key.")
     if provider == "openai":
         return OpenAITranslator(key, model, max_output_tokens=max_output_tokens, uncertainty_mode=uncertainty_mode)
     if provider == "gemini":

@@ -1,15 +1,28 @@
+import os
+import sys
+
 from utils.common import StudioError
 
 SERVICE = "AI Video Studio"
 PROVIDERS = {"openai", "gemini", "ai33"}
+# Only OS-encrypted stores; never a plaintext or "fail" keyring backend.
+SECURE_BACKENDS = {"keyring.backends.Windows": "Windows Credential Manager",
+                   "keyring.backends.macOS": "macOS Keychain",
+                   "keyring.backends.SecretService": "Secret Service",
+                   "keyring.backends.libsecret": "Secret Service"}
+
+
+def store_name():
+    """Human name of this platform's secure credential store, for messages and tooltips."""
+    return "Windows Credential Manager" if os.name == "nt" else "macOS Keychain" if sys.platform == "darwin" else "Secret Service"
 
 
 def keyring_backend():
     import keyring
     backend = keyring.get_keyring()
-    # Never silently fall back to an installed plaintext keyring implementation.
-    if not type(backend).__module__.startswith("keyring.backends.Windows"):
-        raise StudioError("credential_backend", "Cần Windows Credential Manager để lưu thông tin xác thực an toàn.")
+    module = type(backend).__module__
+    if not any(module == name or module.startswith(name + ".") for name in SECURE_BACKENDS):
+        raise StudioError("credential_backend", f"Cần {store_name()} để lưu thông tin xác thực an toàn.")
     return backend
 
 
@@ -21,7 +34,7 @@ def save_key(provider, secret):
     except StudioError:
         raise
     except Exception:
-        raise StudioError("credential_write", "Không lưu được API key vào Windows Credential Manager.") from None
+        raise StudioError("credential_write", f"Không lưu được API key vào {store_name()}.") from None
 
 
 def get_key(provider):
@@ -32,4 +45,4 @@ def get_key(provider):
     except StudioError:
         raise
     except Exception:
-        raise StudioError("credential_read", "Không đọc được API key từ Windows Credential Manager.") from None
+        raise StudioError("credential_read", f"Không đọc được API key từ {store_name()}.") from None

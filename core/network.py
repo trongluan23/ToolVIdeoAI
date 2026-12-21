@@ -7,11 +7,11 @@ import ipaddress
 import socket
 
 from utils.common import StudioError
-from utils.validation import validate_url
+from utils.validation import resolved_address_allowed, validate_url
 
 
 def public_addresses(addresses):
-    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+    if not addresses or any(not resolved_address_allowed(a[4][0]) for a in addresses):
         raise StudioError("unsafe_address", "Kết nối tới địa chỉ local/private bị từ chối.")
     return addresses
 

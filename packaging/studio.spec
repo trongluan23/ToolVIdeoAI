@@ -19,7 +19,7 @@ for tool in (() if sys.platform == "darwin" else ("ffmpeg", "ffprobe")):
         raise SystemExit(f"{tool} not found in PATH; it must be bundled.")
     binaries.append((os.path.realpath(found), "bin"))
 
-datas = [*collect_data_files("rapidocr"), *collect_data_files("demucs"), *collect_data_files("pypinyin"),
+datas = [*collect_data_files("certifi"), *collect_data_files("rapidocr"), *collect_data_files("demucs"), *collect_data_files("pypinyin"),
          *collect_data_files("faster_whisper")]
 for name in ("yt-dlp", "PySide6", "faster-whisper", "ctranslate2", "openai", "google-genai", "keyring", "demucs"):
     datas += copy_metadata(name)

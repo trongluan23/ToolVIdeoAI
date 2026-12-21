@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate, QTabWidget, QTableWidget, QToolButton, QVBoxLayout, QWidget,
 )
 from providers.translation import DEFAULT_MODELS
+from storage.credentials import store_name
 
 STATUS_ROLE = Qt.ItemDataRole.UserRole + 1
 THUMB_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -354,7 +355,7 @@ def build_settings(w):
     # 1. Translation settings
     tr = settings_page(w.settings_sections, "Dịch thuật")
     frame, body = card("Dịch vụ AI")
-    frame.setToolTip("Provider và model áp dụng chung cho mọi công việc; API key lưu an toàn trong Windows Credential Manager.")
+    frame.setToolTip(f"Provider và model áp dụng chung cho mọi công việc; API key lưu an toàn trong {store_name()}.")
     w.provider = combo(["openai", "gemini"]); w.provider.currentTextChanged.connect(w.provider_changed)
     w.translation_model = TextCombo(); w.translation_model.setText(DEFAULT_MODELS["openai"])
     w.translation_model.currentTextChanged.connect(lambda _: w.update_translation_controls())
@@ -476,7 +477,7 @@ def build_settings(w):
     nar.addWidget(frame); nar.addStretch()
 
     w.save_settings_button = button("Lưu cài đặt", w.store_settings, primary=True)
-    w.save_settings_button.setToolTip("Lưu cài đặt dùng chung. API key được lưu an toàn trong Windows Credential Manager.")
+    w.save_settings_button.setToolTip(f"Lưu cài đặt dùng chung. API key được lưu an toàn trong {store_name()}.")
     root.addWidget(w.save_settings_button)
     w.settings_sections.currentChanged.connect(lambda i: w.save_settings_button.setVisible(i != 3 and not getattr(w, "settings_job_id", None)))
     w.tabs.addTab(page, "Cài đặt")
