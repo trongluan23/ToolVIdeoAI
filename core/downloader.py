@@ -1,9 +1,9 @@
 import json
 import subprocess
-import sys
 import threading
 
 from utils.common import StudioError, atomic_json
+from utils.runtime import module_command
 from workers.process import run_process
 
 
@@ -38,7 +38,7 @@ def download(url, workspace, limits, token, *, action="download", on_progress=la
     thread.start()
     try:
         try:
-            run_process([sys.executable, "-m", "workers.download", str(request)], token,
+            run_process(module_command("workers.download", request), token,
                         timeout=limits.timeout, stdout=write_stream, stderr=subprocess.DEVNULL)
         except StudioError as exc:
             if exc.code == "process_failed" and error.exists():

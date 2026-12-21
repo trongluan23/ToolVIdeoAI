@@ -37,6 +37,8 @@ class WindowsJob:
             raise StudioError("process_isolation", "Không tạo được Windows Job Object để quản lý subprocess.")
         if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
             self.close()
+            if process.poll() is not None:
+                return  # It finished before it could be assigned; nothing is left to contain.
             raise StudioError("process_isolation", "Không cô lập được subprocess trong Windows Job Object.")
 
     def close(self):

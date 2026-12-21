@@ -2,13 +2,13 @@
 import importlib.util
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from core.audio import extract_audio
 from core.pipeline import config_hash
 from core.narration import audio_duration
 from utils.common import StudioError, Cancelled, sha256
+from utils.runtime import module_command
 from workers.process import run_process
 
 MODEL_CONFIG = {"model": "htdemucs", "stems": "vocals", "cache_version": 1}
@@ -74,8 +74,8 @@ def ensure_background(repo, workspace, job_id, source, mix, token, limits, progr
         warnings.append("CUDA không khả dụng; tách nhạc bằng CPU.")
     output = folder / "stems"
     def separate(selected):
-        run_process([sys.executable, "-m", "demucs.separate", "--two-stems", "vocals", "-n", "htdemucs",
-                     "-d", selected, "-o", str(output), str(original_path)], token,
+        run_process(module_command("demucs.separate", "--two-stems", "vocals", "-n", "htdemucs",
+                     "-d", selected, "-o", output, original_path), token,
                     timeout=limits.timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     try:
         separate(device)

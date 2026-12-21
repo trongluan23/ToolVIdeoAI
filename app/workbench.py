@@ -1,6 +1,7 @@
 """One native editing surface: projects | video + transcript | tools."""
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from utils.subtitle_style import DEFAULT_FONT
 from PySide6.QtWidgets import (
     QFontComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLayout, QLineEdit, QMenu, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
@@ -266,11 +267,11 @@ def build_workbench(w):
     tools.addWidget(w.tool_stack, 1)
     for idx, (pane, stretch) in enumerate(((w.task_pane, 0), (preview, 1), (w.tool_pane, 0))):
         w.workspace_splitter.addWidget(pane); w.workspace_splitter.setStretchFactor(idx, stretch)
-    w.workspace_splitter.setSizes([220, 860, 320])
+    w.workspace_splitter.setSizes([250, 820, 340])
 
     # Bottom Dock: Timeline & Transcript
     w.center_splitter = QSplitter(Qt.Orientation.Vertical); w.center_splitter.setChildrenCollapsible(False)
-    w.edit_dock = QTabWidget(); w.edit_dock.setObjectName("editDock")
+    w.edit_dock = QTabWidget(); w.edit_dock.setObjectName("editDock"); w.edit_dock.setMinimumHeight(90)
     w.timeline = TimelinePanel(); w.edit_dock.addTab(w.timeline, "Timeline"); w.edit_dock.addTab(w.tabs.widget(2), "Lời thoại")
     w.edit_dock.setCurrentIndex(1)
     w.center_splitter.addWidget(w.workspace_splitter); w.center_splitter.addWidget(w.edit_dock)
@@ -292,12 +293,9 @@ def build_workbench(w):
     w.task_context = label("", "sectionTitle"); w.task_context.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     w.task_context.hide(); layout.addWidget(w.task_context)
 
-    head_card, head = card()
-    wf_hdr = QHBoxLayout(); wf_hdr.setContentsMargins(0, 0, 0, 0); wf_hdr.setSpacing(6)
-    eyebrow = label("TRẠNG THÁI", "eyebrow"); eyebrow.setWordWrap(False)
+    head_card, head = card(); head.setContentsMargins(10, 6, 10, 6); head.setSpacing(6)
+    w.task_head_card = head_card
     w.task_state_label = label("", "statusBadge"); w.task_state_label.setWordWrap(False)
-    wf_hdr.addWidget(eyebrow); wf_hdr.addStretch(1); wf_hdr.addWidget(w.task_state_label)
-    head.addLayout(wf_hdr)
     w.work_continue = button("Tiếp tục task", w.continue_selected, primary=True)
     w.work_stop = w.stop_review_button
     for ctl in (w.work_continue, w.work_stop, w.review_error):
@@ -305,17 +303,31 @@ def build_workbench(w):
     layout.addWidget(head_card)
 
     w.step_rail = QFrame(); w.step_rail.setObjectName("stepRail")
-    rail = QVBoxLayout(w.step_rail); rail.setContentsMargins(4, 4, 4, 4); rail.setSpacing(2)
+    rail_box = QVBoxLayout(w.step_rail); rail_box.setContentsMargins(6, 6, 6, 6); rail_box.setSpacing(4)
+    rail = QHBoxLayout(); rail.setContentsMargins(0, 0, 0, 0); rail.setSpacing(4); rail_box.addLayout(rail)
+    w.step_title_label = label("", "stepTitle"); w.step_title_label.setWordWrap(True)
+    title_row = QHBoxLayout(); title_row.setContentsMargins(0, 0, 0, 0); title_row.setSpacing(6)
+    title_row.addWidget(w.step_title_label, 1); title_row.addWidget(w.task_state_label, 0, Qt.AlignmentFlag.AlignTop)
+    rail_box.addLayout(title_row)
     w.tool_steps = QStackedWidget(); w.tool_steps.setObjectName("stepPages")
     w.step_buttons, w.step_titles = [], ["Nhận diện lời thoại", "Dịch và duyệt", "Giọng thuyết minh", "Phụ đề và tagname", "Xuất và đăng YouTube"]
+    w.step_short = ["Nhận diện", "Dịch", "Giọng đọc", "Phụ đề", "Xuất"]
 
     def show_step(index):
+        # Size the stack to the open page only, so short steps do not inherit the tallest page's height.
+        for i in range(w.tool_steps.count()):
+            page = w.tool_steps.widget(i)
+            policy = QSizePolicy.Policy.Preferred if i == index else QSizePolicy.Policy.Ignored
+            page.setSizePolicy(policy, policy); page.adjustSize()
         w.tool_steps.setCurrentIndex(index)
         for i, b in enumerate(w.step_buttons): b.setChecked(i == index)
+        w.update_step_title()
     w.show_step = show_step
 
     def step_page(index, hint):
-        b = QPushButton(f"{index + 1}   {w.step_titles[index]}"); b.setObjectName("stepButton"); b.setCheckable(True)
+        b = QPushButton(f"{index + 1}\n{w.step_short[index]}"); b.setObjectName("stepButton"); b.setCheckable(True)
+        b.setToolTip(f"Bước {index + 1}: {w.step_titles[index]}"); b.setMinimumHeight(44); b.setMinimumWidth(0)
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         b.setCursor(Qt.CursorShape.PointingHandCursor); b.clicked.connect(lambda _=False, i=index: show_step(i))
         rail.addWidget(b); w.step_buttons.append(b)
         page = QWidget(); body = QVBoxLayout(page); body.setContentsMargins(2, 6, 2, 2); body.setSpacing(8)
@@ -360,7 +372,7 @@ def build_workbench(w):
     w.region_subtitle_size = spin(24, 96, 44, min_height=30)
     w.region_subtitle_size.setToolTip("Cỡ chữ cho video 1080p. Câu quá dài được tách theo thời gian thay vì thu nhỏ chữ.")
     w.region_subtitle_blur = spin(2, 40, 18, min_height=30)
-    w.region_subtitle_font = QFontComboBox(); w.region_subtitle_font.setCurrentFont(QFont("Segoe UI"))
+    w.region_subtitle_font = QFontComboBox(); w.region_subtitle_font.setCurrentFont(QFont(DEFAULT_FONT))
     w.subtitle_font_color = "#FFFFFF"
     w.region_subtitle_color = button("#FFFFFF", w.choose_subtitle_color)
     w.subtitle_fields = form_box(("Che chữ gốc", w.region_subtitle_mask), ("Cỡ chữ (1080p)", w.region_subtitle_size),
@@ -397,7 +409,7 @@ def build_workbench(w):
     w.tag_bg_mode = combo([(text, key) for key, text in TAG_BG_MODES])
     w.tag_size = spin(16, 96, 32, min_height=28)
     w.tag_opacity = spin(20, 100, 85, " %", 28)
-    w.tag_font = QFontComboBox(); w.tag_font.setCurrentFont(QFont("Segoe UI"))
+    w.tag_font = QFontComboBox(); w.tag_font.setCurrentFont(QFont(DEFAULT_FONT))
     w.tag_font_color = "#FFFFFF"
     w.tag_color_btn = button("#FFFFFF", w.choose_tag_color)
     w.tag_fields = form_box(("Tên kênh", w.tag_text), ("Kiểu nền", w.tag_bg_mode), ("Cỡ chữ", w.tag_size),
@@ -440,13 +452,14 @@ def build_workbench(w):
             original(expanded)
             if expanded: show_step(index)
         section.setExpanded = expand
-    layout.addWidget(w.step_rail); layout.addWidget(w.tool_steps); layout.addStretch(1)
+    for i in range(w.tool_steps.count()): w.tool_steps.widget(i).layout().addStretch(1)
+    layout.removeWidget(head_card); layout.addWidget(w.step_rail); layout.addWidget(head_card); layout.addWidget(w.tool_steps); layout.addStretch(1)
     show_step(0)
 
     # Pinned Automatic Pipeline Card
     w.automatic_controls = QFrame(); w.automatic_controls.setObjectName("accentCard")
     auto_lay = QVBoxLayout(w.automatic_controls); auto_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-    auto_lay.setContentsMargins(10, 7, 10, 7); auto_lay.setSpacing(5)
+    auto_lay.setContentsMargins(10, 6, 10, 6); auto_lay.setSpacing(4)
     auto_title = label("XỬ LÝ TỰ ĐỘNG", "eyebrowAccent"); auto_title.setWordWrap(False)
     w.automatic_subtitles.setParent(w.automatic_controls)
     w.automatic_start = button("Xử lý tự động…", w.automatic_selected, primary=True); w.automatic_start.setMinimumHeight(30); w.automatic_start.setEnabled(False)

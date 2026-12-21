@@ -1,5 +1,5 @@
 """Native PySide6 YouTube SEO assistant dialog (AI generation + free prompt copy)."""
-import json, sys
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QUrl
@@ -19,7 +19,7 @@ from storage.output_paths import output_directory
 from storage.seo_settings import CATEGORIES, VIDEO_FORMATS, load_seo_settings, save_seo_settings, validate_seo_settings
 from storage.translation_settings import read_service
 from utils.common import StudioError, atomic_json
-from workers.qt_jobs import ROOT
+from utils.runtime import ROOT, module_command
 
 
 class YouTubeSeoDialog(QDialog):
@@ -161,7 +161,8 @@ class YouTubeSeoDialog(QDialog):
             self.proc.readyReadStandardError.connect(lambda: self.proc.readAllStandardError())
             self.proc.finished.connect(self._on_generate_finished)
             self.proc.errorOccurred.connect(lambda e: (self.options_tmp.unlink(missing_ok=True), self._set_busy(False), self.status_label.setText("Không khởi chạy được worker tạo SEO.")) if e == QProcess.ProcessError.FailedToStart else None)
-            self.proc.start(sys.executable, ["-m", "workers.seo", "--workspace", str(self.workspace.root), "--job-id", self.job_id, "--options-file", str(self.options_tmp)])
+            program, *args = module_command("workers.seo", "--workspace", self.workspace.root, "--job-id", self.job_id, "--options-file", self.options_tmp)
+            self.proc.start(program, args)
         except Exception as exc:
             QMessageBox.warning(self, "SEO YouTube", str(exc))
 

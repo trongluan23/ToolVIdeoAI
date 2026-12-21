@@ -1,7 +1,7 @@
 """Native Qt layouts. Controllers and job processing remain in desktop.py."""
 import importlib.metadata, json
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPen, QPixmap, QPixmapCache
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit,
@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
 from providers.translation import DEFAULT_MODELS
 
 STATUS_ROLE = Qt.ItemDataRole.UserRole + 1
+THUMB_ROLE = Qt.ItemDataRole.UserRole + 2
+THUMB_W, THUMB_H = 64, 36
 STATUS_COLORS = {"revised": "#059669", "completed": "#059669", "running": "#2563eb", "attention": "#d97706", "error": "#dc2626", "default": "#94a3b8"}
 
 
@@ -34,6 +36,19 @@ class TaskRowDelegate(QStyledItemDelegate):
         tf, sf = QFont(option.font), QFont(option.font)
         tf.setWeight(QFont.Weight.DemiBold); sf.setPointSize(max(8, option.font.pointSize() - 1))
         left, width = rect.left() + 11, max(20, rect.width() - 18)
+        thumb_path = index.data(THUMB_ROLE)
+        if rect.width() >= 150:
+            # Small video frame so tasks with the same file name are easy to tell apart.
+            box = QRectF(left, rect.top() + (rect.height() - THUMB_H) / 2, THUMB_W, THUMB_H)
+            px = QPixmap()
+            if thumb_path and not QPixmapCache.find(str(thumb_path), px):
+                if px.load(str(thumb_path)): QPixmapCache.insert(str(thumb_path), px)
+            p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#e2e8f0")); p.drawRoundedRect(box, 4, 4)
+            if not px.isNull():
+                scaled = px.scaled(THUMB_W, THUMB_H, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                sx, sy = (scaled.width() - THUMB_W) / 2, (scaled.height() - THUMB_H) / 2
+                p.drawPixmap(box.toRect(), scaled, QRectF(sx, sy, THUMB_W, THUMB_H).toRect())
+            left += THUMB_W + 8; width = max(20, width - THUMB_W - 8)
         p.setFont(tf); p.setPen(QColor("#0f172a") if selected else QColor("#1e293b"))
         p.drawText(QRectF(left, rect.top() + 4, width, 19), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideMiddle, width))
         if subtitle:
@@ -44,7 +59,7 @@ class TaskRowDelegate(QStyledItemDelegate):
         p.restore()
 
     def sizeHint(self, option, index):
-        return QSize(170, 48)
+        return QSize(170, 52)
 
 
 def button(text, callback, primary=False, compact=False):
@@ -121,6 +136,8 @@ class Disclosure(QWidget):
 
 def scroll_area(content):
     s = QScrollArea(); s.setWidgetResizable(True); s.setFrameShape(QFrame.Shape.NoFrame); s.setMinimumHeight(36); s.setWidget(content)
+    # Side panels only scroll vertically; content wraps to the panel width instead of a sideways scrollbar.
+    s.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     return s
 
 
@@ -132,7 +149,7 @@ class TextCombo(QComboBox):
 
 
 def build_project(w):
-    from workers.qt_jobs import ROOT
+    from utils.runtime import default_output
     page, content = QWidget(), QWidget()
     root, layout = QVBoxLayout(page), QVBoxLayout(content)
     root.setContentsMargins(4, 4, 4, 4); root.setSpacing(6)
@@ -165,7 +182,7 @@ def build_project(w):
     body.addWidget(w.translation_options); layout.addWidget(w.mode_card)
 
     w.output_card, body = card("Thư mục kết quả")
-    w.output = QLineEdit(str((ROOT / "output").resolve()))
+    w.output = QLineEdit(str(default_output().resolve()))
     body.addLayout(hbox((w.output, 1), button("Chọn…", w.choose_output, compact=True)))
     body.addWidget(label("Tự chia: transcripts · audio · videos · previews.")); layout.addWidget(w.output_card)
 
@@ -196,7 +213,7 @@ def build_jobs(w):
     w.jobs = QTableWidget(0, 5); w.jobs.setObjectName("libraryTable")
     w.jobs.setHorizontalHeaderLabels(["Mã", "Video", "Công việc", "Trạng thái", "Thao tác"])
     for col in (0, 2, 3): w.jobs.setColumnHidden(col, True)
-    w.jobs.horizontalHeader().hide(); w.jobs.verticalHeader().hide(); w.jobs.verticalHeader().setDefaultSectionSize(50)
+    w.jobs.horizontalHeader().hide(); w.jobs.verticalHeader().hide(); w.jobs.verticalHeader().setDefaultSectionSize(52)
     w.jobs.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); w.jobs.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
     w.jobs.setShowGrid(False); w.jobs.setWordWrap(False); w.jobs.setFrameShape(QFrame.Shape.NoFrame); w.jobs.setMouseTracking(True)
     w.jobs.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel); w.jobs.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -236,16 +253,26 @@ def build_jobs(w):
 
 
 def job_actions(w, job, archived=False):
+    """Row "..." button. The menu is filled when opened so refreshing the library stays cheap."""
     container = QWidget(); container.setStyleSheet("background: transparent;")
     row = QHBoxLayout(container); row.setContentsMargins(0, 6, 2, 6); row.setAlignment(Qt.AlignmentFlag.AlignCenter)
     job_id = job["id"]
-    has_text = any((w.workspace.owned(job_id) / n).is_file() for n in ("transcript.json", "translation.partial.json"))
-    stopped = job["status"] in ("failed", "cancelled", "interrupted")
-    queued = job_id == w.queue.active or job_id in w.queue.pending
     more = QToolButton(); more.setText("..."); more.setToolTip("Thao tác trên task này"); more.setFixedSize(28, 28)
     more.setCursor(Qt.CursorShape.PointingHandCursor); more.setObjectName("taskMenu")
     more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
     menu = QMenu(more)
+    menu.aboutToShow.connect(lambda: fill_job_menu(w, menu, job_id, archived))
+    more.setMenu(menu); row.addWidget(more)
+    return container
+
+
+def fill_job_menu(w, menu, job_id, archived=False):
+    menu.clear()
+    job = w.repo.get(job_id)
+    if job is None: return
+    has_text = any((w.workspace.owned(job_id) / n).is_file() for n in ("transcript.json", "translation.partial.json"))
+    stopped = job["status"] in ("failed", "cancelled", "interrupted")
+    queued = job_id == w.queue.active or job_id in w.queue.pending
     add = lambda text, name: menu.addAction(text, lambda: w.task_action(job_id, name))
     if queued: add("Tạm dừng", "stop")
     elif stopped: add("Tiếp tục / thử lại", "retry")
@@ -263,8 +290,6 @@ def job_actions(w, job, archived=False):
             add("Xóa preview (nhẹ máy)…", "clean_preview")
         add("Khôi phục vào danh sách" if archived else "Lưu trữ · ẩn khỏi danh sách", "restore" if archived else "archive")
         add("Xóa task vĩnh viễn…", "delete")
-    more.setMenu(menu); row.addWidget(more)
-    return container
 
 
 def build_editor(w):
@@ -335,7 +360,7 @@ def build_settings(w):
     w.translation_model.currentTextChanged.connect(lambda _: w.update_translation_controls())
     w.models_button = button("Tải DS", w.fetch_models, compact=True); w.models_button.setToolTip("Lấy danh sách model bằng API key đã lưu")
     w.api_key = QLineEdit(); w.api_key.setEchoMode(QLineEdit.EchoMode.Password); w.api_key.setPlaceholderText("Nhập key mới nếu cần đổi")
-    w.approximate_translation = QCheckBox("Cho phép dịch gần nghĩa khi lời gốc chưa rõ"); w.approximate_translation.setChecked(True)
+    w.approximate_translation = QCheckBox("Cho phép dịch gần nghĩa\nkhi lời gốc chưa rõ"); w.approximate_translation.setChecked(True)
     w.approximate_translation.setToolTip("Suy luận cách hiểu hợp lý từ ngữ cảnh, đánh dấu câu gần nghĩa để duyệt. Nếu hoàn toàn không có căn cứ, vẫn báo không rõ; không tự bịa tên hoặc sự kiện.")
     body.addLayout(form_box(("Dịch vụ", w.provider), ("Model", hbox((w.translation_model, 1), w.models_button)),
                             ("API key", hbox((w.api_key, 1), button("Lưu key", w.save_api_key, compact=True))), w.approximate_translation))

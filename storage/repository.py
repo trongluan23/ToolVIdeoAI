@@ -164,6 +164,15 @@ class Repository:
             self.db.execute("UPDATE jobs SET mode='transcribe', config_json=?, status='queued', stage='queued', progress=NULL, error_code=NULL, error_message=NULL, updated_at=? WHERE id=?", (json.dumps(config), now(), job_id))
             self._relink_source(job_id, previous, config)
 
+    def set_stt_model(self, job_id, model):
+        from core.pipeline import config_hash
+        with self.db:
+            config = json.loads(self.get(job_id)["config_json"])
+            previous = config_hash(config)
+            config["stt"] = {**config.get("stt", {}), "model": model}
+            self.db.execute("UPDATE jobs SET config_json=? WHERE id=?", (json.dumps(config), job_id))
+            self._relink_source(job_id, previous, config)
+
     def update(self, job_id, status=None, **fields):
         allowed = {"stage", "progress", "error_code", "error_message", "output_path"}
         if not fields.keys() <= allowed:

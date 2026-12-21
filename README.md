@@ -244,3 +244,36 @@ Live test Douyin ngày 09/12/2026 qua phiên trình duyệt trong app (`workers/
 Giao diện và adapter Sprint 2 đã có mã chạy và kiểm thử; nghiệm thu chất lượng AI vẫn cần model/mẫu có nhãn, key và chấp thuận chi phí riêng. SDK đã đối chiếu [OpenAI structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [Gemini structured outputs](https://ai.google.dev/gemini-api/docs/structured-output), [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Chưa công bố đạt mục tiêu CER ≤10% hoặc điểm dịch ≥4/5.
 
 Thiết kế định dạng và progress hook đối chiếu [tài liệu chính thức yt-dlp](https://github.com/yt-dlp/yt-dlp#embedding-yt-dlp). Dùng FFmpeg cài trên máy; bản hiện tại có GPL, cần rà soát giấy phép Qt/FFmpeg/model/provider trước phân phối ở Sprint 6.
+
+## Đóng gói bản cài đặt Windows
+
+Người dùng cuối chỉ cần chạy `AIVideoStudio-Setup-<phiên bản>.exe`; không cần Python hay FFmpeg và không cần quyền quản trị. Dữ liệu nằm ở `%LOCALAPPDATA%\AI Video Studio\data`, video xuất mặc định ở `Videos\AI Video Studio`. API key không đi kèm bộ cài, phải nhập trên từng máy. Model STT/Demucs được tải riêng khi người dùng cho phép.
+
+Build lại (cần `.venv` đủ các extras và extra `build`, FFmpeg trong PATH, Inno Setup 6):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+Script chạy PyInstaller, gom giấy phép, chạy `packaging/smoke_packaged.py` với PATH chỉ có Windows rồi tạo bộ cài trong `dist\`. Thư mục `.studio` không được đóng gói.
+
+## Chạy và đóng gói trên macOS
+
+Mã nguồn chạy được trên macOS 12 trở lên (Apple Silicon hoặc Intel). Khác biệt so với Windows:
+
+- Dữ liệu của bản đóng gói nằm ở `~/Library/Application Support/AI Video Studio/data`, video xuất mặc định vào `~/Movies/AI Video Studio`.
+- Phông mặc định là Arial thay cho Segoe UI (dự án tạo trên Windows dùng Segoe UI sẽ tự chuyển sang Arial). Phông được tìm trong `/System/Library/Fonts`, `/Library/Fonts`, `~/Library/Fonts`.
+- Không có NVENC: xuất video dùng CPU libx264. Nhận diện lời thoại và Demucs chạy trên CPU.
+- API key lưu trong Keychain qua `keyring`.
+
+Chạy từ mã nguồn trên Mac:
+
+```bash
+brew install python@3.11 ffmpeg
+bash scripts/setup.sh
+.venv/bin/python main.py gui
+```
+
+Đóng gói `.app`: `bash scripts/setup.sh --build` rồi `bash packaging/build_macos.sh`. Kết quả là `dist/AIVideoStudio.app` và file zip, ký ad-hoc, **chưa notarize**: lần đầu mở cần chuột phải → Open (hoặc `xattr -dr com.apple.quarantine AIVideoStudio.app`).
+
+Kiểm thử bản macOS từ máy Windows: workflow `.github/workflows/macos.yml` chạy toàn bộ pytest và build + smoke test `.app` trên máy macOS thật của GitHub Actions, rồi đính kèm file zip vào lượt chạy. Không dùng máy ảo macOS trên PC không phải của Apple vì vi phạm giấy phép macOS và thường không ổn định.

@@ -1072,3 +1072,37 @@ Kế hoạch đã duyệt: `optimization_plan.md` (người dùng đồng ý: x�
 - `app/workbench.py` (`VideoPoster.setBandPreview`, `_paint_bands`): vẽ dải đen trên và dưới (đen mờ 85%, viền nét đứt cam, nhãn “Dải đen trên · 6%”, “Dải đen dưới · vùng đặt phụ đề · 14%”) cùng một câu phụ đề mẫu ở đúng cỡ chữ đã chọn (quy đổi từ 1080p theo khung đang hiển thị).
 - `app/desktop.py` (`update_band_preview`): cập nhật ngay khi đổi kiểu che, chỉnh % dải trên/dưới hoặc cỡ chữ; tự chuyển khung hình sang ảnh tĩnh nếu video đang dừng; lấy câu mẫu từ bản dịch hiện có. Tắt khi chọn kiểu khác. Không đổi cách render thật.
 - Kiểm thử: ảnh chụp offscreen trên khung hình thật của task `c3d298ecdc`; `pytest tests/test_gui.py tests/test_region_subtitles.py -k "gui or drag or band"`: **52 passed**; `scripts/gui_smoke.py`: đạt.
+
+## Tối ưu giao diện: độ mượt, cột Xử lý, thư viện — 2026-12-19
+
+- Yêu cầu: kiểm thử giao diện, chỉnh để chức năng rõ ràng, dễ dùng, mượt hơn. Đã commit sao lưu `aca04dd` trước khi sửa.
+- Độ mượt (`app/desktop.py`, `app/views.py`): thư viện chỉ cập nhật dòng có thay đổi, giữ nguyên widget nút "…" thay vì dựng lại cả danh sách; menu "…" được tạo khi mở. Đo offscreen với 151 task: một task đổi trạng thái 213 ms → ~2,4 ms.
+- Cột Xử lý (`app/workbench.py`, `app/theme.py`): 5 bước thành hàng nút số (✓ xong, ● đang chạy) + dòng "Bước n/5 · tên bước" kèm nhãn trạng thái; bỏ thẻ "TRẠNG THÁI" riêng (thẻ chỉ hiện khi có nút Tiếp tục/Tạm dừng/lỗi); trang bước chỉ cao theo nội dung; bỏ thanh cuộn ngang ở cột bên.
+- Rõ ràng: thư viện có ảnh thu nhỏ (FFmpeg nền, lưu `thumb.jpg` trong workspace task) và ngày giờ tạo; bảng Lời thoại tự thu nhỏ khi task chưa có lời thoại và mở lại khi có; nút Xuất video có tooltip giải thích khi bị mờ; tách dòng nhãn "Cho phép dịch gần nghĩa" để không bị cắt; thư viện/cột phải rộng hơn mặc định.
+- Kiểm thử (Linux offscreen, Python 3.13, PySide6 6.x): thêm `tests/test_ui_layout.py` (6 passed: nút chính hiện không cần cuộn ở 1366×768 và 1920×1080, thu/mở bảng Lời thoại, tooltip Xuất, cập nhật thư viện không dựng lại, menu tạo khi mở). Toàn bộ suite: 19 test lỗi giống hệt trước khi sửa, đều do môi trường Linux (thiếu phông Windows, model STT); chưa chạy trên Windows.
+
+## Đóng gói Windows: PyInstaller + Inno Setup — 2026-12-19
+
+- `utils/runtime.py`: một nơi quyết định lệnh chạy tiến trình con và thư mục dữ liệu. Bản nguồn vẫn dùng `.studio`/`output`; bản đóng gói dùng `AIVideoStudioWorker.exe -m <module>` (danh sách module cố định), `%LOCALAPPDATA%\AI Video Studio\data` và `Videos\AI Video Studio`.
+- `packaging/`: spec PyInstaller (GUI không console + worker console chung một thư mục, kèm ffmpeg/ffprobe, OCR, Demucs, QtWebEngine), bộ cài Inno Setup theo người dùng, gom giấy phép, `build.ps1`, smoke test. Đã cài PyInstaller vào `.venv` và Inno Setup 6.7.3 (winget, phạm vi người dùng).
+- Kết quả: `dist/AIVideoStudio-Setup-0.1.0.exe` 721.056.298 byte; thư mục ứng dụng ~2,0 GB. PyInstaller ~11 phút, Inno Setup ~1 phút.
+- Kiểm thử mã nguồn: `pytest -q -p no:cacheprovider tests`: **350 passed in 141.73s**.
+- Kiểm thử bản đóng gói (PATH chỉ có thư mục Windows): doctor, nhập video, STT model tiny trên CPU và `auto`, OCR tiếng Trung, Demucs liệt kê model, đọc keyring, phân tích metadata YouTube, worker WebEngine với Douyin: chạy được. Cài im lặng vào đường dẫn có dấu, smoke test trên bản đã cài, gỡ cài: đạt.
+- Chưa kiểm thử: máy Windows khác/máy sạch; dịch và giọng AI33 qua API (có phí) từ bản đóng gói; tách nhạc Demucs thật (cần tải model); tải trọn video từ URL. Bộ cài chưa ký số nên SmartScreen có thể cảnh báo.
+- Cần xem lại: phân tích một URL Douyin với ID không có thật vẫn trả về định dạng `web-*` thay vì báo lỗi (`workers/douyin_browser.py`, không sửa trong lượt này).
+- `packaging/build.ps1` chưa chạy trọn một lượt; từng bước bên trong đã chạy riêng. Sau khi build chỉ bỏ một hidden import không tồn tại (`win32timezone`) khỏi spec.
+
+## Bản đóng gói không nhận diện được lời thoại: hỏi và tải model STT — 2026-12-19
+
+- Phản hồi: chạy thử bản cài 0.1.0 thì không nhận diện được lời thoại. Nhật ký task `de4879c92a`: `stt_model`, cấu hình `small`, `allow_model_download=False`. Workspace mới chưa có model và giao diện không hỏi tải; smoke test lần trước dùng model có sẵn nên không phát hiện.
+- `core/stt_models.py` tìm model offline (đường dẫn, `models/` của workspace, cache Hugging Face). `app/stt_model_dialog.py` hỏi trước khi tải (large-v3-turbo ~1,6 GB, small ~0,5 GB hoặc chọn thư mục có sẵn) và hiện tiến độ thật. `workers/model_download.py` tải trong tiến trình riêng, kiểm tra ổ đĩa, giữ phần đã tải, chỉ công bố khi đủ file.
+- Áp dụng khi tạo task, nhận diện, xử lý tự động và thử lại task lỗi (cập nhật model trong cấu hình task). Model đã chọn được nhớ ở `stt-model.json`.
+- Sửa thêm `workers/process.py`: tiến trình con kết thúc trước khi gắn vào Job Object không còn bị báo lỗi `process_isolation` (tái hiện được bằng tiến trình kết thúc ngay).
+- Kiểm thử: `pytest -q -p no:cacheprovider tests`: **357 passed in 128.86s**. Tải model được kiểm thử với máy chủ giả lập; trên Hugging Face thật mới đọc metadata, chưa tải trọn model.
+- Bản `dist/AIVideoStudio-Setup-0.1.1.exe` (721.053.087 byte) tạo bằng trọn `packaging/build.ps1`, smoke test đạt. Worker đóng gói tải được model từ máy chủ giả lập và nhận diện 60 giây đầu của video bị lỗi bằng large-v3-turbo: 32 đoạn, ngôn ngữ `zh`, 7–12 giây. Chưa chạy bộ cài 0.1.1 để không đụng bản người dùng đang cài.
+
+## Hỗ trợ macOS (2026-12-21)
+- Sửa phần chỉ chạy trên Windows: tên worker không có `.exe`, thư mục dữ liệu/xuất theo nền tảng (`utils/runtime.py`), tìm phông trên macOS/Linux bằng Pillow và đổi Segoe UI sang Arial (`utils/subtitle_style.py`), phông giao diện và stylesheet theo nền tảng, gợi ý lệnh pip theo nền tảng, backend keyring theo nền tảng trong `studio.spec`.
+- Đóng gói: `studio.spec` tạo `AIVideoStudio.app` (BUNDLE) trên macOS; `packaging/build_macos.sh`, `scripts/setup.sh`; `collect_licenses.py` và `smoke_packaged.py` chạy được cả hai nền tảng; smoke test kiểm tra bằng `otool` rằng ffmpeg đóng gói không còn liên kết tới Homebrew.
+- CI: `.github/workflows/macos.yml` (macos-latest) chạy pytest và build + smoke `.app`, đính kèm zip.
+- Kiểm thử trên Windows: `pytest -q -p no:cacheprovider`: **362 passed in 268.29s**. Chưa chạy trên macOS thật: workflow chưa được đẩy lên GitHub. Hạn chế đã biết: chưa notarize; khi đóng app buộc dừng, tiến trình con ffmpeg của worker có thể không bị dừng ngay trên macOS (Windows dùng taskkill /T); chưa dùng VideoToolbox.

@@ -5,10 +5,11 @@ from pathlib import Path
 from storage.repository import now
 from utils.common import StudioError, atomic_json
 from utils.subtitle_style import resolve_font, validate_style
+from utils.subtitle_style import DEFAULT_FONT
 
 TAG_BG_MODES = (("pill", "Nền tối bo góc"), ("none", "Không nền (chữ viền)"), ("blur", "Làm mờ nền cũ + chữ"), ("black", "Phủ đen + chữ"))
 TAG_BG_KEYS = {k for k, _ in TAG_BG_MODES}
-DEFAULT_CHANNEL_TAG = {"enabled": False, "text": "", "region": None, "font_name": "Segoe UI", "font_size": 32, "font_color": "#FFFFFF", "opacity": 85, "bg_mode": "pill"}
+DEFAULT_CHANNEL_TAG = {"enabled": False, "text": "", "region": None, "font_name": DEFAULT_FONT, "font_size": 32, "font_color": "#FFFFFF", "opacity": 85, "bg_mode": "pill"}
 
 
 def validate_tag_region(value):
@@ -32,7 +33,7 @@ def validate_channel_tag(raw, *, require_complete=True):
         raise StudioError("tag_settings", "Cỡ chữ và độ đậm tagname không hợp lệ.") from None
     if not 16 <= font_size <= 96: raise StudioError("tag_settings", "Cỡ chữ tagname cần từ 16 đến 96.")
     if not 20 <= opacity <= 100: raise StudioError("tag_settings", "Độ đậm tagname cần từ 20% đến 100%.")
-    style = validate_style({"font_name": d.get("font_name") or "Segoe UI", "font_size": max(24, min(96, font_size)), "font_color": d.get("font_color") or "#FFFFFF"})
+    style = validate_style({"font_name": d.get("font_name") or DEFAULT_FONT, "font_size": max(24, min(96, font_size)), "font_color": d.get("font_color") or "#FFFFFF"})
     region = validate_tag_region(d["region"]) if d.get("region") is not None else None
     if enabled and require_complete:
         if not text: raise StudioError("tag_text", "Nhập tagname kênh trước khi áp dụng (ví dụ: @TenKenh).")

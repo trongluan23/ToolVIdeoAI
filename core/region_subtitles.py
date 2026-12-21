@@ -10,6 +10,7 @@ from core.media import probe, check_space
 from core.narration import translation_input
 from core.segments import validate_segments
 from core.timeline_narration import source_video, make_preview
+from utils.subtitle_style import DEFAULT_FONT
 from core.pipeline import config_hash, copy_atomic
 from storage.repository import now
 from utils.common import StudioError, sha256, atomic_json
@@ -28,7 +29,7 @@ def validate_region(value):
 
 def prepare_region_subtitles(repo, workspace, job_id, region=None, *, enabled=True, font_size=44, blur=18,
                              mask_mode="blur", crop_top=0, crop_bottom=0, band_top=6, band_bottom=10,
-                             font_name="Segoe UI", font_color="#FFFFFF"):
+                             font_name=DEFAULT_FONT, font_color="#FFFFFF"):
     from utils.subtitle_style import validate_style
     style=validate_style({'font_size':font_size,'font_name':font_name,'font_color':font_color})
     if type(enabled) is not bool or type(font_size) is not int or not 24 <= font_size <= 96 or type(blur) is not int or not 2 <= blur <= 40:
@@ -208,7 +209,7 @@ def _is_extreme_outlier(total_rows, text_len, dur_ms):
     return total_rows > 10 and text_len > max(60, dur_ms * 0.06)
 
 
-def build_ass(rows, region, width, height, font_size, font_name="Segoe UI", font_color="#FFFFFF"):
+def build_ass(rows, region, width, height, font_size, font_name=DEFAULT_FONT, font_color="#FFFFFF"):
     try:
         import pysubs2
         from PIL import ImageFont
@@ -393,7 +394,7 @@ def run_region_subtitles(repo, workspace, job_id, config, token, limits, progres
                     if max(row["end_ms"] for row in rows) > duration*1000+100:
                         raise StudioError("subtitle_duration", "Phụ đề vượt cuối video; cần kiểm tra timestamp.")
                     crop_y,expected_height,region=caption_geometry(plan,video["width"],video["height"])
-                    ass = build_ass(rows, region, video["width"], expected_height, plan["font_size"],plan.get('font_name','Segoe UI'),plan.get('font_color','#FFFFFF'))
+                    ass = build_ass(rows, region, video["width"], expected_height, plan["font_size"],plan.get('font_name',DEFAULT_FONT),plan.get('font_color','#FFFFFF'))
                     from core.srt import write_srt
                     write_srt(folder/"captions.ass", ass)
                     x, y, w, h = pixel_region(region, video["width"], expected_height)
@@ -506,7 +507,7 @@ def reapply_visuals(repo, workspace, job_id, config, token, limits, progress):
             repo, workspace, job_id, cap["region"], font_size=cap["font_size"], blur=cap["blur"],
             mask_mode=cap.get("mask_mode", "blur"), crop_top=cap.get("crop_top", 0), crop_bottom=cap.get("crop_bottom", 0),
             band_top=cap.get("band_top", 6), band_bottom=cap.get("band_bottom", 10),
-            font_name=cap.get("font_name", "Segoe UI"), font_color=cap.get("font_color", "#FFFFFF"),
+            font_name=cap.get("font_name", DEFAULT_FONT), font_color=cap.get("font_color", "#FFFFFF"),
         )
     current = json.loads(repo.get(job_id)["config_json"])
     repo.update(job_id, "running", stage="region_subtitles", progress=None)

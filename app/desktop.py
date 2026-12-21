@@ -24,7 +24,9 @@ from storage.workspace import Workspace
 from utils.common import StudioError, atomic_json
 from utils.config import Limits
 from utils.validation import extract_url, normalize_source_url, validate_url
-from workers.qt_jobs import JobQueue, ROOT
+from utils.runtime import ROOT, default_workspace, module_command
+from utils.subtitle_style import DEFAULT_FONT, portable_font
+from workers.qt_jobs import JobQueue
 
 STATUS = {"queued": "Đang chờ", "running": "Đang xử lý", "awaiting_review": "Chờ duyệt",
           "completed": "Hoàn tất", "failed": "Lỗi", "cancelled": "Đã hủy", "interrupted": "Gián đoạn"}
@@ -53,6 +55,9 @@ def button(text, callback):
 
 
 def ensure_fonts():
+    if os.name != "nt":
+        # macOS/Linux: keep the native system UI font, which covers Vietnamese and Chinese.
+        return
     if "Segoe UI" not in QFontDatabase.families():
         font_dir = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
         for filename in ("segoeui.ttf", "seguisb.ttf", "msyh.ttc"):
@@ -62,10 +67,10 @@ def ensure_fonts():
 
 
 class StudioWindow(QMainWindow):
-    def __init__(self, root=Path(".studio")):
+    def __init__(self, root=None):
         super().__init__()
         ensure_fonts()
-        self.workspace = Workspace(root)
+        self.workspace = Workspace(root or default_workspace())
         with self.workspace.lock():
             self.repo = Repository(self.workspace.root / "studio.db")
             self.repo.recover()
@@ -91,6 +96,10 @@ class StudioWindow(QMainWindow):
         self.timer = QTimer(self); self.timer.setInterval(1000); self.timer.timeout.connect(self._poll_jobs); self.timer.start()
         QTimer.singleShot(2500, self.startup_cleanup)
         self.load_settings()
+        from core.stt_models import find as find_stt_model, remembered as remembered_stt_model
+        if not find_stt_model(self.stt_model.text(), self.workspace.root) and (model := remembered_stt_model(self.workspace.root)):
+            self.stt_model.setText(model)
+            if self.device.currentText() == "cpu": self.device.setCurrentText("auto")
         if (self.workspace.root / "narration-settings.json").exists():
             try:
                 from storage.narration_settings import load_mix, load_settings as load_tts
@@ -459,6 +468,10 @@ class StudioWindow(QMainWindow):
         preview = self.valid_revised_preview(job_id)
         revised = preview or self.valid_exported_render(job_id)
         self.export_button.setEnabled(bool(preview) and not busy)
+        export_tip = ("Xuất Bản sửa thành MP4." if preview and not busy else "Đang xử lý; chờ task dừng hoặc hoàn tất để xuất." if busy
+                      else "Chưa có Bản sửa. Tạo thuyết minh (bước 3) hoặc áp dụng phụ đề (bước 4) trước khi xuất.")
+        for b in (self.export_button, getattr(self, "export_step_button", None)):
+            if b is not None and b.toolTip() != export_tip: b.setToolTip(export_tip)
         self.seo_button.setEnabled(bool(job_id) and not busy)
         self.preview_variant.model().item(1).setEnabled(bool(revised))
         fp = (job_id, revised["content_hash"] if revised else None)
@@ -474,6 +487,9 @@ class StudioWindow(QMainWindow):
         self.region_subtitle_cancel.setVisible(getattr(self.video_poster, "selecting", False) and getattr(self, "selection_target", "subtitle") == "subtitle")
         self.show_audio_qa(job_id)
         self.update_step_rail(job, cfg, busy, has_text, has_tr, revised, changed)
+        head_needed = not all(c.isHidden() for c in (self.work_continue, self.work_stop, self.review_error))
+        if self.task_head_card.isHidden() == head_needed: self.task_head_card.setVisible(head_needed)
+        self.fit_transcript_dock(has_text)
         if revised and self.preview_variant.currentData() == "revised": path = Path(revised["path"])
         if path.is_file() and not self.preview_audio_mode:
             self.load_center_video(path)
@@ -506,15 +522,36 @@ class StudioWindow(QMainWindow):
         running_step = next((i for i, names in enumerate((("audio", "original_audio", "separation", "stt", "ocr", "transcript"),
                              ("translate", "translation"), ("tts", "mixing", "preview"), ("region_subtitles",), ("render", "verify")))
                              if stage in names), None) if busy else None
+        self.step_marks = ["đang chạy" if i == running_step else "xong" if done[i] else "" for i in range(len(self.step_buttons))]
         for i, b in enumerate(self.step_buttons):
-            mark = "  · đang chạy" if i == running_step else "  · xong" if done[i] else ""
-            text = f"{i + 1}   {self.step_titles[i]}{mark}"
+            num = f"● {i + 1}" if i == running_step else f"✓ {i + 1}" if done[i] else str(i + 1)
+            text = f"{num}\n{self.step_short[i]}"
             if b.text() != text: b.setText(text)
+            tip = f"Bước {i + 1}: {self.step_titles[i]}" + (f" · {self.step_marks[i]}" if self.step_marks[i] else "")
+            if b.toolTip() != tip: b.setToolTip(tip)
             if b.property("state") != ("running" if i == running_step else "done" if done[i] else ""):
                 b.setProperty("state", "running" if i == running_step else "done" if done[i] else ""); self._repolish(b)
         if changed:
             target = running_step if running_step is not None else next((i for i, ok in enumerate(done[:4]) if not ok), 4)
             self.show_step(target)
+        self.update_step_title()
+
+    def fit_transcript_dock(self, has_text):
+        """Shrink the Lời thoại/Timeline dock while a task has no transcript; give it room back once it has one."""
+        if getattr(self, "dock_has_text", None) == has_text: return
+        total = sum(self.center_splitter.sizes()) or self.center_splitter.height()
+        if total <= 0: return
+        self.dock_has_text = has_text
+        dock = max(250, int(total * 0.36)) if has_text else 112
+        self.center_splitter.setSizes([max(1, total - dock), dock])
+
+    def update_step_title(self):
+        """One line under the numbered rail names the open step and its state."""
+        if not getattr(self, "step_buttons", None): return
+        i = self.tool_steps.currentIndex(); marks = getattr(self, "step_marks", [])
+        mark = marks[i] if i < len(marks) else ""
+        text = f"Bước {i + 1}/{len(self.step_buttons)} · {self.step_titles[i]}" + (f" · {mark}" if mark else "")
+        if self.step_title_label.text() != text: self.step_title_label.setText(text)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -587,6 +624,32 @@ class StudioWindow(QMainWindow):
             save_review(self.repo, self.workspace, self.review_job, rows); self.review_rows = rows
             self.statusBar().showMessage("Đã lưu chỉnh sửa trước khi chuyển task.")
 
+    def ensure_stt_model(self, wanted):
+        """Return an offline-loadable model, asking before any download; None when the user declines."""
+        from core import stt_models
+        root = self.workspace.root
+        for name in (wanted, self.stt_model.text()):
+            if (found := stt_models.find(name, root)): return found
+        from app.stt_model_dialog import ModelDownload, choose_model
+        if self.model_consent.isChecked() and wanted and not Path(wanted).is_absolute(): choice = ("download", wanted)
+        else: choice = choose_model(self)
+        if not choice: return None
+        kind, value = choice
+        path = value if kind == "folder" else ModelDownload(value, root, self).run()
+        if not path: return None
+        stt_models.remember(root, path); self.stt_model.setText(path)
+        if self.device.currentText() == "cpu": self.device.setCurrentText("auto")
+        return path
+
+    def ensure_job_stt_model(self, job_id):
+        """Same check for an existing task that still has to run speech recognition."""
+        job = self.repo.get(job_id); config = json.loads(job["config_json"])
+        if job["mode"] == "download" or not config.get("stt") or self.repo.artifact(job_id, "transcript"): return True
+        wanted = config["stt"].get("model", "small")
+        if not (model := self.ensure_stt_model(wanted)): return False
+        if model != wanted: self.repo.set_stt_model(job_id, model)
+        return True
+
     def automatic_selected(self):
         job_id = self.selected_job()
         if not job_id or self._busy(job_id): return
@@ -608,6 +671,9 @@ class StudioWindow(QMainWindow):
                 f"Nếu cần, dịch qua {translation['provider']} / {translation['model']}, tạo SRT bằng giọng AI33 {settings['tts']['voice_id']}; có thể dùng quota/credits.\n"
                 f"{sub_note}Ước lượng kiểu/cỡ chữ theo phụ đề gốc; thiếu mẫu rõ sẽ dùng định dạng bạn chọn. Dừng ở Bản sửa. Nhập/tải và xuất MP4 do bạn thực hiện thủ công."):
                 return
+            if not self.repo.artifact(job_id, "transcript"):
+                if not (model := self.ensure_stt_model(current["stt"]["model"])): return
+                current["stt"].update(model=model, device=self.device.currentText())
             settings["consent"] = True; current["stt"]["ocr"] = True
             prepare_existing(self.repo, self.workspace, job_id, settings, translation, stt=current["stt"])
             self.queue.enqueue(job_id); self.refresh_jobs()
@@ -620,6 +686,8 @@ class StudioWindow(QMainWindow):
             self.save_pending_review()
             job = self.repo.get(job_id); config = json.loads(job["config_json"]); auto = config.get("automatic", {})
             if not auto.get("enabled") or auto.get("phase") == "done": return
+            if not self.ensure_job_stt_model(job_id): return
+            config = json.loads(self.repo.get(job_id)["config_json"]); auto = config.get("automatic", {})
             translation = self.repo.artifact(job_id, "translation")
             if translation and config.get("narration_translation_hash") and config["narration_translation_hash"] != translation["content_hash"] and auto.get("approved_translation_hash") != translation["content_hash"]:
                 if not self._confirm("Xác nhận SRT đã sửa", "Bản dịch đã đổi. Tiếp tục tự động sẽ gửi SRT mới để tạo giọng AI33 và có thể trừ credits lần nữa. Tiếp tục?"):
@@ -649,6 +717,8 @@ class StudioWindow(QMainWindow):
                 "Bản dịch/giọng/Bản sửa hiện có sẽ được sao lưu. Khi lời gốc mới xong, cần dịch và tạo giọng lại nếu muốn thay bản cũ.\n"
                 "Bước nhận diện chạy local, không gọi API dịch hoặc AI33."):
                 return
+            if not (model := self.ensure_stt_model(config["stt"]["model"])): return
+            config["stt"].update(model=model, device=self.device.currentText())
             self.repo.prepare_recognition(job_id, config["stt"], config["separate_vocals"])
             self.queue.enqueue(job_id); self.refresh_jobs()
         except Exception as exc: self.error(exc)
@@ -712,6 +782,9 @@ class StudioWindow(QMainWindow):
                     self.job_filter.setCurrentIndex(self.job_filter.findData("all")); self.refresh_jobs()
                     self.task_action(existing["id"], "details"); self.tabs.setCurrentIndex(1)
                     return self.statusBar().showMessage("Video này đã có task đang xử lý; không tạo task trùng.")
+            if config["mode"] != "download":
+                if not (model := self.ensure_stt_model(config["stt"]["model"])): return
+                config["stt"].update(model=model, device=self.device.currentText())
             job, directory = self.workspace.create()
             self.repo.create(job, url, str(local) if local else None, config, directory)
             self.draft_active = False; self.queue.enqueue(job); self.tabs.setCurrentIndex(1); self.refresh_jobs()
@@ -742,24 +815,43 @@ class StudioWindow(QMainWindow):
         if hasattr(self, "library_empty"): self.library_empty.setVisible(not jobs)
         sig = (group, tuple((j["id"], j["updated_at"], j["status"], j["mode"], j["stage"], names.get(j["id"])) for j in jobs), self.queue.active, tuple(self.queue.pending))
         if sig != getattr(self, "jobs_signature", None):
-            from app.views import STATUS_ROLE, job_actions
+            from app.views import STATUS_ROLE, THUMB_ROLE, job_actions
             scroll = self.jobs.verticalScrollBar().value()
+            # Same tasks in the same order: only touch rows whose data changed, keep row widgets.
+            layout_key = (group, tuple(j["id"] for j in jobs))
+            same_rows = layout_key == getattr(self, "jobs_layout_key", None) and self.jobs.rowCount() == len(jobs)
+            prev_sig = getattr(self, "jobs_signature", None)
+            queue_same = bool(prev_sig) and prev_sig[2:] == sig[2:]
+            old_rows = dict(zip((r[0] for r in prev_sig[1]), prev_sig[1])) if same_rows and queue_same else {}
             self.jobs.setUpdatesEnabled(False); self.jobs.blockSignals(True)
             try:
-                self.jobs.clearSelection(); self.jobs.setCurrentCell(-1, -1); self.jobs.setRowCount(len(jobs))
+                if not same_rows:
+                    self.jobs.clearSelection(); self.jobs.setCurrentCell(-1, -1); self.jobs.setRowCount(len(jobs))
                 for i, job in enumerate(jobs):
-                    first = readonly_item(job["id"][:10]); first.setData(Qt.ItemDataRole.UserRole, job["id"]); self.jobs.setItem(i, 0, first)
+                    row_sig = (job["id"], job["updated_at"], job["status"], job["mode"], job["stage"], names.get(job["id"]))
+                    if same_rows and old_rows.get(job["id"]) == row_sig and job["id"] != self.queue.active: continue
                     source = job["local_source"] or job["source_url"]
                     name = names.get(job["id"]) or (Path(source).name if job["local_source"] else source)
                     status = self.task_status(job)
-                    item = readonly_item(name + "\n" + status); item.setData(STATUS_ROLE, self.task_tone(job, status))
-                    item.setToolTip(f"{source}\nTrạng thái: {status}\nMã: {job['id']}\nTạo: {job['created_at']}"); self.jobs.setItem(i, 1, item)
+                    tooltip = f"{source}\nTrạng thái: {status}\nMã: {job['id']}\nTạo: {job['created_at']}"
+                    line = name + "\n" + status + self.task_date_suffix(job)
+                    if same_rows:
+                        item = self.jobs.item(i, 1); item.setText(line); item.setData(STATUS_ROLE, self.task_tone(job, status)); item.setToolTip(tooltip)
+                        st_item = self.jobs.item(i, 3); st_item.setText(status); st_item.setToolTip(job["error_message"] or status)
+                        continue
+                    first = readonly_item(job["id"][:10]); first.setData(Qt.ItemDataRole.UserRole, job["id"]); self.jobs.setItem(i, 0, first)
+                    item = readonly_item(line); item.setData(STATUS_ROLE, self.task_tone(job, status))
+                    try: thumb = self.workspace.owned(job["id"]) / "thumb.jpg"
+                    except StudioError: thumb = None
+                    if thumb and thumb.is_file(): item.setData(THUMB_ROLE, str(thumb))
+                    elif thumb: self.queue_thumbnail(job["id"])
+                    item.setToolTip(tooltip); self.jobs.setItem(i, 1, item)
                     st_item = readonly_item(status); st_item.setToolTip(job["error_message"] or status); self.jobs.setItem(i, 3, st_item)
                     self.jobs.setCellWidget(i, 4, job_actions(self, job, group == "archived"))
                     if job["id"] == selected: self.jobs.selectRow(i)
             finally:
                 self.jobs.blockSignals(False); self.jobs.setUpdatesEnabled(True)
-            self.jobs.verticalScrollBar().setValue(scroll); self.jobs_signature = sig
+            self.jobs.verticalScrollBar().setValue(scroll); self.jobs_signature = sig; self.jobs_layout_key = layout_key
         if not selected and jobs and not self.draft_active:
             self.jobs.selectRow(0); selected = jobs[0]["id"]
         self.show_details(); self.workspace_selection_changed()
@@ -782,6 +874,48 @@ class StudioWindow(QMainWindow):
         desired = 1000 if (self.queue.active or self.queue.pending or analyzing or recovering) else 2500
         if self.timer.interval() != desired: self.timer.setInterval(desired)
         self.refresh_timeline()
+
+    @staticmethod
+    def task_date_suffix(job):
+        try:
+            from datetime import datetime
+            return " · " + datetime.fromisoformat(job["created_at"]).astimezone().strftime("%d/%m %H:%M")
+        except (TypeError, ValueError, KeyError):
+            return ""
+
+    def queue_thumbnail(self, job_id):
+        """Make a small first-frame JPEG per task in the background, one ffmpeg at a time."""
+        tried = self.__dict__.setdefault("thumb_tried", set())
+        if job_id in tried: return
+        tried.add(job_id); self.__dict__.setdefault("thumb_pending", []).append(job_id)
+        if not self._proc_running("thumb_process"): QTimer.singleShot(0, self._next_thumbnail)
+
+    def _next_thumbnail(self):
+        pending = getattr(self, "thumb_pending", [])
+        if self.closing or self.window_closed or self._proc_running("thumb_process"): return
+        while pending:
+            job_id = pending.pop(0)
+            art = self.repo.artifact(job_id, "source")
+            if not art or not Path(art["path"]).is_file(): continue
+            try: target = self.workspace.owned(job_id) / "thumb.jpg"
+            except StudioError: continue
+            process = QProcess(self); self.thumb_process = process
+            def finished(*_, job_id=job_id, target=target, process=process):
+                if getattr(self, "thumb_process", None) is process: self.thumb_process = None
+                try: process.deleteLater()
+                except RuntimeError: return
+                if target.is_file() and not (self.closing or self.window_closed):
+                    from app.views import THUMB_ROLE
+                    for r in range(self.jobs.rowCount()):
+                        first = self.jobs.item(r, 0)
+                        if first and first.data(Qt.ItemDataRole.UserRole) == job_id and self.jobs.item(r, 1):
+                            self.jobs.item(r, 1).setData(THUMB_ROLE, str(target)); break
+                QTimer.singleShot(0, self._next_thumbnail)
+            process.finished.connect(finished)
+            process.errorOccurred.connect(lambda err, f=finished: f() if err == QProcess.ProcessError.FailedToStart else None)
+            process.start("ffmpeg", ["-v", "error", "-nostdin", "-y", "-ss", "1", "-i", str(art["path"]), "-frames:v", "1",
+                                     "-vf", "scale=160:-2", "-q:v", "5", str(target)])
+            return
 
     def _set_header_pill(self, text, state):
         if self.header_status_pill.text() != text: self.header_status_pill.setText(text)
@@ -1056,7 +1190,10 @@ class StudioWindow(QMainWindow):
         row = self.repo.get(job); auto = json.loads(row["config_json"]).get("automatic", {})
         if auto.get("enabled") and auto.get("phase") != "done": return self.resume_automatic(job)
         if row["status"] == "awaiting_review": self.open_review()
-        elif row["status"] in (*STOPPED_STATES, "queued"): self.queue.enqueue(job)
+        elif row["status"] in (*STOPPED_STATES, "queued"):
+            try:
+                if self.ensure_job_stt_model(job): self.queue.enqueue(job)
+            except Exception as exc: self.error(exc)
 
     def change_job_model(self):
         try:
@@ -1082,8 +1219,9 @@ class StudioWindow(QMainWindow):
         self.catalog.finished.connect(self.models_finished)
         self.catalog.errorOccurred.connect(lambda e: self.models_button.setEnabled(True) if e == QProcess.ProcessError.FailedToStart else None)
         self.models_button.setEnabled(False); self.model_note.setText("Đang lấy danh sách model bằng key đã lưu; không gọi dịch…")
-        self.catalog.start(sys.executable, [str(ROOT / "scripts" / "check_provider.py"), "--provider", self.catalog_provider,
-                                            "--list-models", "--report", str(self.workspace.root / "provider-catalog.json")])
+        program, *args = module_command("scripts.check_provider", "--provider", self.catalog_provider, "--list-models",
+                                        "--report", self.workspace.root / "provider-catalog.json")
+        self.catalog.start(program, args)
 
     def provider_changed(self, provider):
         self.translation_model.clear(); self.translation_model.addItem(DEFAULT_MODELS[provider])
@@ -1147,7 +1285,7 @@ class StudioWindow(QMainWindow):
                 from core.region_subtitles import prepare_region_subtitles
                 plan = config["region_subtitles"]
                 prepare_region_subtitles(self.repo, self.workspace, self.review_job, plan["region"], enabled=plan["enabled"], font_size=plan["font_size"],
-                    font_name=plan.get("font_name", "Segoe UI"), font_color=plan.get("font_color", "#FFFFFF"), blur=plan["blur"],
+                    font_name=plan.get("font_name", DEFAULT_FONT), font_color=plan.get("font_color", "#FFFFFF"), blur=plan["blur"],
                     mask_mode=plan.get("mask_mode", "blur"), crop_top=plan.get("crop_top", 0), crop_bottom=plan.get("crop_bottom", 0),
                     band_top=plan.get("band_top", 6), band_bottom=plan.get("band_bottom", 10))
             self.queue.enqueue(self.review_job); self.update_review_controls(self.repo.get(self.review_job))
@@ -1253,7 +1391,8 @@ class StudioWindow(QMainWindow):
         self.recovery.readyReadStandardOutput.connect(lambda: setattr(self, "recovery_output", self.recovery_output + bytes(self.recovery.readAllStandardOutput())))
         self.recovery.readyReadStandardError.connect(lambda: self.recovery.readAllStandardError())
         self.recovery.finished.connect(self.recovery_finished)
-        self.recovery.start(sys.executable, [str(ROOT / "scripts" / "recover_translation.py"), job_id, "--workspace", str(self.workspace.root)])
+        program, *args = module_command("scripts.recover_translation", job_id, "--workspace", self.workspace.root)
+        self.recovery.start(program, args)
         self.statusBar().showMessage("Đang khôi phục bản dịch cũ từ cache trong nền; không gọi AI…")
 
     def recovery_finished(self, code, status):
@@ -1377,7 +1516,7 @@ class StudioWindow(QMainWindow):
         self.tag_text.blockSignals(True); self.tag_text.setText(cfg.get("text") or ""); self.tag_text.blockSignals(False)
         self.tag_bg_mode.setCurrentIndex(max(0, self.tag_bg_mode.findData(cfg.get("bg_mode", "pill"))))
         self.tag_size.setValue(int(cfg.get("font_size", 32))); self.tag_opacity.setValue(int(cfg.get("opacity", 85)))
-        self.tag_font.setCurrentFont(QFont(cfg.get("font_name", "Segoe UI")))
+        self.tag_font.setCurrentFont(QFont(portable_font(cfg.get("font_name", DEFAULT_FONT))))
         self.tag_font_color = cfg.get("font_color", "#FFFFFF"); self._paint_swatch(self.tag_color_btn, self.tag_font_color)
         self.tag_selected_region = cfg.get("region")
         if job_id is not None: self.tag_region_job = job_id
@@ -1713,8 +1852,9 @@ class StudioWindow(QMainWindow):
             self.analysis.finished.connect(self.analysis_finished)
             self.analysis.errorOccurred.connect(lambda e: self.metadata.setPlainText("Không khởi động được tiến trình phân tích") if e == QProcess.ProcessError.FailedToStart else None)
             self.analyze_button.setEnabled(False); self.metadata.setPlainText("Đang đọc metadata từ nền tảng…")
-            self.analysis.start(sys.executable, ["-m", "app.cli", "--workspace", str(self.workspace.root),
-                                                 "--cancel-file", str(self.analysis_cancel), "analyze", url, "--confirm-rights", "--timeout", "90"])
+            program, *args = module_command("app.cli", "--workspace", self.workspace.root, "--cancel-file", self.analysis_cancel,
+                                            "analyze", url, "--confirm-rights", "--timeout", "90")
+            self.analysis.start(program, args)
         except Exception as exc: self.error(exc)
 
     def read_analysis(self): self.analysis_output += bytes(self.analysis.readAllStandardOutput())
@@ -1757,7 +1897,7 @@ class StudioWindow(QMainWindow):
                 try: self.save_pending_review()
                 except Exception as exc:
                     self.error(exc); self.timer.start(); return event.ignore()
-            for name in ("poster_process", "duration_process"):
+            for name in ("poster_process", "duration_process", "thumb_process"):
                 if self._proc_running(name): getattr(self, name).kill(); getattr(self, name).waitForFinished(1000)
             procs = [getattr(self, n, None) for n in ("analysis", "catalog", "recovery")]
             if self.queue.active or any(p is not None and p.state() != QProcess.ProcessState.NotRunning for p in procs):
@@ -1780,7 +1920,7 @@ class StudioWindow(QMainWindow):
 from app.theme import STYLE, apply_light_theme  # noqa: E402  (kept importable from app.desktop)
 
 
-def main(workspace=Path(".studio")):
+def main(workspace=None):
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("AI Video Studio"); apply_light_theme(app)
     try: window = StudioWindow(workspace)

@@ -1,12 +1,9 @@
 import json
-import sys
 from collections import deque
-from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from utils.common import StudioError
-
-ROOT = Path(__file__).resolve().parents[1]
+from utils.runtime import ROOT, module_command
 
 
 class JobQueue(QObject):
@@ -47,8 +44,9 @@ class JobQueue(QObject):
         self.cancel_path = self.workspace.owned(self.active) / "cancel.request"
         self.cancel_path.unlink(missing_ok=True)
         self.buffer = b""
-        self.process.start(sys.executable, ["-m", "app.cli", "--workspace", str(self.workspace.root),
-                          "--cancel-file", str(self.cancel_path), "--keep-queue", "resume", self.active, "--confirm-rights"])
+        program, *args = module_command("app.cli", "--workspace", self.workspace.root, "--cancel-file", self.cancel_path,
+                                        "--keep-queue", "resume", self.active, "--confirm-rights")
+        self.process.start(program, args)
         self.changed.emit()
 
     def read_events(self):

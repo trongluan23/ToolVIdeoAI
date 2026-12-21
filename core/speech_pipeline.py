@@ -2,7 +2,6 @@ import importlib.util
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -11,6 +10,7 @@ from core.audio import extract_audio
 from core.pipeline import config_hash
 from core.segments import validate_segments
 from utils.common import StudioError, atomic_json, sha256
+from utils.runtime import module_command
 from workers.process import run_process
 from storage.repository import now
 from storage.output_paths import output_directory
@@ -37,7 +37,7 @@ def speech_worker(config, directory, token, limits, progress):
     thread.start()
     try:
         try:
-            run_process([sys.executable, "-m", "workers.speech", str(request)], token,
+            run_process(module_command("workers.speech", request), token,
                         timeout=limits.timeout, stdout=writer, stderr=subprocess.DEVNULL,
                         activity=(lambda: last_activity["at"]) if (config["action"] in ("translate", "repair_translate") or config.get("stt",{}).get("ocr")) else None)
         except StudioError as exc:
@@ -94,8 +94,8 @@ def run_speech(repo, workspaces, job_id, source, config, token, limits, progress
             raise StudioError("missing_demucs", "Chưa cài Demucs tùy chọn. Bỏ chọn tách giọng hoặc cài extra separation.")
         repo.update(job_id, stage="separation", progress=None)
         separated = directory / "separated"
-        run_process([sys.executable, "-m", "demucs.separate", "--two-stems", "vocals", "-n", "htdemucs",
-                     "-d", "cpu" if stt.get("device", "cpu") != "cuda" else "cuda", "-o", str(separated), str(original)],
+        run_process(module_command("demucs.separate", "--two-stems", "vocals", "-n", "htdemucs",
+                     "-d", "cpu" if stt.get("device", "cpu") != "cuda" else "cuda", "-o", separated, original),
                     token, timeout=limits.timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stt_source = separated / "htdemucs" / original.stem / "vocals.wav"
         if not stt_source.exists():

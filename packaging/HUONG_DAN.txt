@@ -1,0 +1,21 @@
+﻿AI VIDEO STUDIO - HƯỚNG DẪN NHANH
+
+Yêu cầu: Windows 10/11 64-bit, có Internet. Không cần cài Python hay FFmpeg.
+
+1. Mở "AI Video Studio" từ Start Menu hoặc Desktop.
+2. Vào Cài đặt, nhập API key dịch (OpenAI hoặc Gemini) và key giọng đọc AI33.
+   Key lưu trong Windows Credential Manager của từng máy, không nằm trong bộ cài.
+3. Lần nhận diện lời thoại đầu tiên, ứng dụng hỏi và tải model về máy
+   (large-v3-turbo khoảng 1,6 GB hoặc small khoảng 0,5 GB). Chỉ tải một lần.
+   Giữ nhạc nền bằng Demucs cũng cần cho phép tải model ở lần đầu.
+4. Video xuất mặc định nằm trong thư mục Videos\AI Video Studio.
+
+Dữ liệu và lịch sử: %LOCALAPPDATA%\AI Video Studio\data
+Gỡ ứng dụng không xóa thư mục này; có thể tự xóa nếu không cần nữa.
+
+Windows SmartScreen có thể cảnh báo vì ứng dụng chưa có chữ ký số.
+Chỉ xử lý nội dung bạn có quyền tải và chuyển thể.
+
+Giấy phép thành phần đi kèm: xem thư mục licenses.
+FFmpeg/FFprobe là chương trình riêng theo GPL v3, bản dựng từ https://www.gyan.dev/ffmpeg/builds/
+(mã nguồn: https://ffmpeg.org). Qt/PySide6 dùng theo LGPL v3 (https://code.qt.io).

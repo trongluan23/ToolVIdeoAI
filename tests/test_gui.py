@@ -17,6 +17,7 @@ from app.desktop import StudioWindow
 def window(tmp_path, monkeypatch, qt_app):
     app = qt_app
     window = StudioWindow(tmp_path / "studio")
+    monkeypatch.setattr(window, "ensure_stt_model", lambda wanted: wanted)  # no modal download question
     monkeypatch.setattr(window, "error", lambda exc: pytest.fail(f"Unexpected UI error: {type(exc).__name__}: {exc}"))
     yield window
     if window.queue.active:

@@ -40,3 +40,12 @@ def test_cancel_kills_descendant(tmp_path):
         assert not marker.exists(), "descendant survived cancellation"
     finally:
         timer.cancel()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object")
+def test_process_that_already_finished_is_not_an_isolation_error():
+    import subprocess
+    from workers.process import WindowsJob
+    process = subprocess.Popen([sys.executable, "-c", ""])
+    process.wait()
+    WindowsJob(process).close()

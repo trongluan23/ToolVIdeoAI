@@ -8,6 +8,7 @@ from statistics import median
 import math
 
 from utils.subtitle_style import resolve_font
+from utils.subtitle_style import DEFAULT_FONT
 from utils.common import StudioError
 
 FAMILIES = ('Microsoft YaHei', 'SimHei', 'SimSun', 'KaiTi')
@@ -104,7 +105,7 @@ def estimate(video, samples, height, fallback, token):
     _,font=glyph_mask('Tiếng Việt',path,64)
     missing=bytes(font.getmask('\uffff'))
     supported=all(bytes(font.getmask(c))!=missing for c in 'ếệỡựđ')
-    output_family=family if supported else ('Times New Roman' if family in ('SimSun','KaiTi') else 'Segoe UI')
+    output_family=family if supported else ('Times New Roman' if family in ('SimSun','KaiTi') else DEFAULT_FONT)
     resolve_font(output_family)
     report.update(samples=len(votes),matched_family=family,font_name=output_family,font_size=size,
                   confidence=round(median(v[0] for v in selected),3),

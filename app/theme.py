@@ -1,10 +1,13 @@
 """Light editor theme: one stylesheet and palette shared by every window and dialog."""
+import os
+import sys
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
 
 STYLE = """
-QMainWindow, QWidget { background: #f1f5fb; color: #0f172a; font-family: 'Segoe UI'; font-size: 12px; }
+QMainWindow, QWidget { background: #f1f5fb; color: #0f172a; font-family: '__UI_FONT__'; font-size: 12px; }
 QDialog { background: #f1f5fb; color: #0f172a; }
 QFrame#topBar, QFrame#sourceBar { background: #ffffff; border: 1px solid #dce5f2; border-radius: 10px; }
 QFrame#topBar QLabel, QFrame#sourceBar QLabel, QWidget#libraryPane QLabel, QWidget#previewPane QLabel, QWidget#toolPane QLabel, QFrame#card QLabel, QFrame#card QCheckBox, QFrame#accentCard QLabel, QFrame#accentCard QCheckBox, QWidget#disclosureBody { background: transparent; }
@@ -106,13 +109,16 @@ QStatusBar { background: #f1f5fb; color: #475569; font-size: 11px; border-top: 1
 QProgressBar { background: #e2e8f0; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; text-align: center; font-size: 11px; font-weight: 700; }
 QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563eb, stop:1 #06b6d4); border-radius: 5px; }
 QFrame#stepRail { background: #f8fafe; border: 1px solid #e1e9f5; border-radius: 8px; }
-QPushButton#stepButton { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 5px 10px; text-align: left; color: #334155; font-weight: 600; }
-QPushButton#stepButton[state="done"] { color: #047857; }
+QPushButton#stepButton { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 3px 1px; color: #334155; font-weight: 700; font-size: 11px; }
+QLabel#stepTitle { color: #1e293b; font-weight: 600; padding: 2px 2px 0 2px; }
+QPushButton#stepButton[state="done"] { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
 QPushButton#stepButton[state="running"] { color: #1d4ed8; }
 QPushButton#stepButton:hover { background: #eff6ff; color: #1d4ed8; }
-QPushButton#stepButton:checked { background: #ffffff; border-color: #93c5fd; color: #1d4ed8; }
+QPushButton#stepButton:checked { background: #2563eb; border-color: #2563eb; color: #ffffff; }
 QStackedWidget#stepPages { background: transparent; }
 """
+UI_FONT = "Segoe UI" if os.name == "nt" else "Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans"
+STYLE = STYLE.replace("__UI_FONT__", UI_FONT)
 
 
 def apply_light_theme(app):

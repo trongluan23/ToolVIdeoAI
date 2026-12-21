@@ -9,12 +9,13 @@ from storage.workspace import Workspace
 from utils.common import CancellationToken, StudioError
 from utils.config import Limits
 from utils.dependencies import doctor, require_media_tools
+from utils.runtime import default_output, default_workspace
 from utils.validation import extract_url, normalize_source_url, validate_url
 
 
 def parser():
     p = argparse.ArgumentParser(description="AI Video Studio — Sprint 1: tải và nhập video (native CLI)")
-    p.add_argument("--workspace", type=Path, default=Path(".studio"), help="Thư mục dữ liệu ứng dụng")
+    p.add_argument("--workspace", type=Path, default=default_workspace(), help="Thư mục dữ liệu ứng dụng")
     p.add_argument("--cancel-file", type=Path, help=argparse.SUPPRESS)
     p.add_argument("--keep-queue", action="store_true", help=argparse.SUPPRESS)
     commands = p.add_subparsers(dest="command", required=True)
@@ -25,7 +26,7 @@ def parser():
         c = commands.add_parser(name)
         c.add_argument("source", help="URL HTTPS hoặc file local" if name == "process" else "File local" if name == "import" else "URL HTTPS")
         c.add_argument("--confirm-rights", action="store_true", help="Xác nhận có quyền tải và chuyển thể nội dung")
-        c.add_argument("--output", type=Path, default=Path("output"))
+        c.add_argument("--output", type=Path, default=default_output())
         c.add_argument("--max-bytes", type=int, default=defaults.max_bytes)
         c.add_argument("--max-duration", type=int, default=defaults.max_duration, help="Giây")
         c.add_argument("--min-free-bytes", type=int, default=defaults.min_free_bytes)
@@ -87,7 +88,8 @@ def main(argv=None):
         try:
             from app.desktop import main as desktop_main
         except ImportError:
-            print("Thiếu dependency giao diện. Chạy: .venv\\Scripts\\python.exe -m pip install -e .[desktop,translation,speech]", file=sys.stderr)
+            from utils.runtime import venv_python
+            print(f"Thiếu dependency giao diện. Chạy: {venv_python()} -m pip install -e '.[desktop,translation,speech]'", file=sys.stderr)
             return 1
         return desktop_main(args.workspace)
     token = CancellationToken()
