@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build dist/AIVideoStudio.app and dist/AIVideoStudio-macOS-<arch>.zip on a Mac.
+# Build dist/AIVideoStudio.app, the installer dist/AIVideoStudio-<ver>-macOS-<arch>.dmg and a .zip on a Mac.
 # Needs: .venv with all extras + pyinstaller (scripts/setup.sh --build), FFmpeg with libass in PATH (brew install ffmpeg-full;
 # Homebrew's plain ffmpeg has no libass) and dylibbundler (brew install dylibbundler).
 set -euo pipefail
@@ -24,3 +24,19 @@ zip="dist/AIVideoStudio-${version}-macOS-$(uname -m).zip"
 rm -f "$zip"
 ditto -c -k --sequesterRsrc --keepParent dist/AIVideoStudio.app "$zip"
 ls -lh "$zip"
+
+# Installer disk image: open it, drag AI Video Studio onto Applications.
+dmg="dist/AIVideoStudio-${version}-macOS-$(uname -m).dmg"
+stage="build/dmg"
+rm -rf "$stage" "$dmg" && mkdir -p "$stage"
+ditto dist/AIVideoStudio.app "$stage/AI Video Studio.app"
+ln -s /Applications "$stage/Applications"
+cp "dist/AIVideoStudio.app/Contents/Resources/HUONG_DAN.txt" "$stage/HUONG_DAN.txt" 2>/dev/null || true
+hdiutil create -volname "AI Video Studio" -srcfolder "$stage" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$dmg"
+# Check the image mounts and the app inside still passes signature verification.
+mnt=$(mktemp -d)
+hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+codesign --verify --deep --strict "$mnt/AI Video Studio.app"
+[ -L "$mnt/Applications" ]
+hdiutil detach "$mnt" >/dev/null
+ls -lh "$dmg"
