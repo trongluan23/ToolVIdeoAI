@@ -11,7 +11,9 @@ ROOT = Path(SPECPATH).parent
 sys.path.insert(0, str(ROOT))
 
 binaries = []
-for tool in ("ffmpeg", "ffprobe"):
+# macOS: PySide6 ships its own (older) libavcodec etc.; PyInstaller would merge them by name with Homebrew's and break
+# ffmpeg, so build_macos.sh copies ffmpeg/ffprobe with a private lib folder after this step.
+for tool in (() if sys.platform == "darwin" else ("ffmpeg", "ffprobe")):
     found = shutil.which(tool)
     if not found:
         raise SystemExit(f"{tool} not found in PATH; it must be bundled.")

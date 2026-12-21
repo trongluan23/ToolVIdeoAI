@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Build dist/AIVideoStudio.app and dist/AIVideoStudio-macOS-<arch>.zip on a Mac.
-# Needs: .venv with all extras + pyinstaller (scripts/setup.sh --build), FFmpeg in PATH (brew install ffmpeg).
+# Needs: .venv with all extras + pyinstaller (scripts/setup.sh --build), FFmpeg with libass in PATH (brew install ffmpeg-full;
+# Homebrew's plain ffmpeg has no libass) and dylibbundler (brew install dylibbundler).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python=".venv/bin/python"
 [ -x "$python" ] || python="python3"
 "$python" -m PyInstaller --noconfirm --log-level WARN --distpath dist --workpath build packaging/studio.spec
+# Bundle FFmpeg beside the app's frameworks with a private lib folder (never shared with Qt's own FFmpeg libs).
+bin="dist/AIVideoStudio.app/Contents/Frameworks/bin"
+rm -rf "$bin" && mkdir -p "$bin"
+for tool in ffmpeg ffprobe; do cp "$(python3 -c 'import os,shutil,sys;print(os.path.realpath(shutil.which(sys.argv[1])))' "$tool")" "$bin/$tool"; chmod u+w "$bin/$tool"; done
+command -v dylibbundler >/dev/null || { echo "Cần dylibbundler: brew install dylibbundler" >&2; exit 1; }
+dylibbundler -of -b -cd -x "$bin/ffmpeg" -x "$bin/ffprobe" -d "$bin/libs" -p @executable_path/libs/
+"$bin/ffmpeg" -hide_banner -filters | grep -q " ass " || { echo "FFmpeg thiếu bộ lọc ass (libass): cài ffmpeg-full" >&2; exit 1; }
 "$python" packaging/collect_licenses.py dist/AIVideoStudio.app
 # Adding the licenses changed the bundle: sign it again (ad-hoc, not notarized).
 codesign --force --deep --sign - dist/AIVideoStudio.app

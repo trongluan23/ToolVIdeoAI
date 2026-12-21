@@ -269,7 +269,8 @@ Mã nguồn chạy được trên macOS 12 trở lên (Apple Silicon hoặc Inte
 Chạy từ mã nguồn trên Mac:
 
 ```bash
-brew install python@3.11 ffmpeg
+brew install python@3.11 ffmpeg-full
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"   # ffmpeg thường của Homebrew không có libass để chèn phụ đề
 bash scripts/setup.sh
 .venv/bin/python main.py gui
 ```

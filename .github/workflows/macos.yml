@@ -24,8 +24,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install FFmpeg
-        run: brew install ffmpeg
+      - name: Install FFmpeg with libass
+        run: |
+          brew install ffmpeg-full dylibbundler
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
       - name: Install app
         run: |
           python -m pip install --upgrade pip
@@ -41,8 +43,8 @@ jobs:
           # Failure details as annotations, readable without signing in to GitHub.
           if [ "$status" != 0 ]; then
             grep -E "^(FAILED|ERROR) " pytest.log > failed.log
-            python .github/annotate_tail.py failed.log pytest-failed 80
-            python .github/annotate_tail.py pytest.log pytest-tail 240
+            python .github/annotate_tail.py failed.log pytest-failed 45 15
+            python .github/annotate_tail.py pytest.log pytest-tail 90 15
           fi
           exit $status
 
@@ -55,8 +57,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install FFmpeg
-        run: brew install ffmpeg
+      - name: Install FFmpeg with libass
+        run: |
+          brew install ffmpeg-full dylibbundler
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
       - name: Install app with every extra and PyInstaller
         run: |
           python -m venv .venv
@@ -68,7 +72,7 @@ jobs:
           set +e
           bash packaging/build_macos.sh 2>&1 | tee build.log
           status=${PIPESTATUS[0]}
-          [ "$status" = 0 ] || python3 .github/annotate_tail.py build.log build-tail 360
+          [ "$status" = 0 ] || python3 .github/annotate_tail.py build.log build-tail 120 15
           exit $status
       - uses: actions/upload-artifact@v5
         with:

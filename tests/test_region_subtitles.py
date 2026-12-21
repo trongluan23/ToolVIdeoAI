@@ -25,7 +25,8 @@ def test_installed_font_and_color_are_preserved_in_ass(name):
     style=document.styles['Default']
     from PIL import ImageFont
     a,d=ImageFont.truetype(str(resolve_font(name)[0]),52).getmetrics()
-    assert style.fontname==name and style.fontsize==a+d  # libass line height that renders a true 52 px font
+    from utils.subtitle_style import portable_font
+    assert style.fontname==portable_font(name) and style.fontsize==a+d  # libass line height that renders a true 52 px font
     assert (style.primarycolor.r,style.primarycolor.g,style.primarycolor.b)==(255,212,0)
     assert document[0].start==100 and document[0].end==900
 
