@@ -49,3 +49,16 @@ def test_proxy_fake_ip_names_are_allowed_but_lan_is_not(monkeypatch):
             validation.validate_url("https://www.douyin.com/video/1")
     with pytest.raises(StudioError):
         validation.validate_url("https://198.18.0.42/x", source=False)
+
+
+def test_cpu_threads_uses_apple_performance_cores(monkeypatch):
+    from utils import dependencies as deps
+    from types import SimpleNamespace
+    deps.cpu_threads.cache_clear()
+    monkeypatch.setattr(deps.sys, "platform", "darwin")
+    monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="8\n"))
+    assert deps.cpu_threads() == 8
+    deps.cpu_threads.cache_clear()
+    monkeypatch.setattr(deps.sys, "platform", "win32")
+    assert deps.cpu_threads() == 0 and deps.mps_available() is False
+    deps.cpu_threads.cache_clear()

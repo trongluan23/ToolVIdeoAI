@@ -1,3 +1,4 @@
+import functools
 import importlib.metadata
 import platform
 import shutil
@@ -35,13 +36,18 @@ def doctor():
         cuda_devices = int(ctranslate2.get_cuda_device_count())
     except Exception:
         cuda_devices = 0
-    from core.video_encoder import probe_nvenc
-    nvenc = probe_nvenc()
+    from core.video_encoder import probe_hw_encoder, probe_nvenc
+    nvenc = probe_nvenc() if sys.platform != "darwin" else {"available": False, "reason": "macOS dùng VideoToolbox."}
+    hw = probe_hw_encoder()
     result["gpu_acceleration"] = {
         "stt_cuda_devices": cuda_devices,
         "stt_cuda_ready": cuda_devices > 0,
         "nvenc_available": nvenc["available"],
         "nvenc_note": nvenc["reason"],
+        "hw_video_encoder": hw["hw_encoder"],
+        "hw_video_note": hw["reason"],
+        "apple_mps": mps_available(),
+        "cpu_threads": cpu_threads(),
     }
     import os
     import ssl
@@ -50,6 +56,30 @@ def doctor():
                      "ca_file_found": bool(os.environ.get("SSL_CERT_FILE") and os.path.isfile(os.environ["SSL_CERT_FILE"]))
                      or bool(paths.cafile and os.path.isfile(paths.cafile)) or os.name == "nt"}
     return result
+
+
+def mps_available():
+    """Apple GPU (Metal) for PyTorch work such as Demucs on Apple Silicon."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import torch
+        return bool(torch.backends.mps.is_available())
+    except Exception:
+        return False
+
+
+@functools.lru_cache(maxsize=1)
+def cpu_threads():
+    """Threads for CPU inference: Apple performance cores only (efficiency cores slow OpenMP down), else 0 = library default."""
+    if sys.platform != "darwin":
+        return 0
+    try:
+        out = subprocess.run(["sysctl", "-n", "hw.perflevel0.physicalcpu"], capture_output=True, text=True, timeout=5).stdout.strip()
+        return max(1, int(out))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        import os
+        return max(1, (os.cpu_count() or 4) // 2)
 
 
 def check_https(url, timeout=20):

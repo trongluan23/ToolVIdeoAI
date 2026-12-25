@@ -178,7 +178,9 @@ def transcribe(config):
     warnings = []
     model_name = options.get("model", "small")
     def load_cpu():
-        return WhisperModel(model_name, device="cpu", compute_type="int8", **kwargs)
+        from utils.dependencies import cpu_threads
+        # On Apple Silicon use the performance cores (CTranslate2's default of 4 threads leaves most of an M-chip idle).
+        return WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=cpu_threads(), **kwargs)
     def has_cuda():
         try:
             import ctranslate2

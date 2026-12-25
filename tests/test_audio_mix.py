@@ -207,3 +207,49 @@ def test_ducking_control_silence_stereo_and_cancellation(tmp_path):
     token.cancel()
     with pytest.raises(Cancelled):
         build_control(stereo,tmp_path/"cancelled.wav",token)
+
+
+def test_apple_gpu_separates_on_mps_with_cpu_fallback(media, job_factory, monkeypatch):
+    repo, workspace, job = job_factory(media)
+    repo.update(job, "running")
+    import core.background as module
+    import utils.dependencies as deps
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(module, "cuda_available", lambda: False)
+    monkeypatch.setattr(deps, "mps_available", lambda: True)
+    calls, envs = [], []
+    def separate(args, token, **kwargs):
+        selected = args[args.index("-d") + 1]
+        calls.append(selected); envs.append(kwargs["env"].get("PYTORCH_ENABLE_MPS_FALLBACK"))
+        if selected == "mps":
+            raise StudioError("process_failed", "Metal fixture failure")
+        original = Path(args[-1])
+        output = Path(args[args.index("-o") + 1]) / "htdemucs" / original.stem / "no_vocals.wav"
+        output.parent.mkdir(parents=True)
+        shutil.copyfile(original, output)
+        return b"", b""
+    monkeypatch.setattr(module, "run_process", separate)
+    settings = validate_mix({"enabled": True, "device": "auto", "allow_model_download": True})
+    path, warnings = ensure_background(repo, workspace, job, media, settings, CancellationToken(), Limits(min_free_bytes=1), lambda e: None)
+    assert calls == ["mps", "cpu"] and envs[0] == "1" and path.is_file()
+    assert any("GPU Apple" in w for w in warnings)
+
+
+def test_cpu_choice_never_uses_apple_gpu(media, job_factory, monkeypatch):
+    repo, workspace, job = job_factory(media)
+    repo.update(job, "running")
+    import core.background as module
+    import utils.dependencies as deps
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(deps, "mps_available", lambda: True)
+    calls = []
+    def separate(args, token, **kwargs):
+        calls.append(args[args.index("-d") + 1])
+        original = Path(args[-1])
+        output = Path(args[args.index("-o") + 1]) / "htdemucs" / original.stem / "no_vocals.wav"
+        output.parent.mkdir(parents=True); shutil.copyfile(original, output)
+        return b"", b""
+    monkeypatch.setattr(module, "run_process", separate)
+    ensure_background(repo, workspace, job, media, validate_mix({"enabled": True, "device": "cpu", "allow_model_download": True}),
+                      CancellationToken(), Limits(min_free_bytes=1), lambda e: None)
+    assert calls == ["cpu"]

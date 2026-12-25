@@ -44,6 +44,10 @@ with tempfile.TemporaryDirectory(prefix="studio đóng gói ", ignore_cleanup_er
     assert checks["https"]["ok"], checks["https"]   # CA bundle works from the frozen app (macOS has no system cert.pem for it)
     assert checks["webengine"]["ok"], checks["webengine"]   # embedded Chromium used by the Douyin downloader starts
     assert checks["keyring"]["ok"], checks["keyring"]   # API keys go to the OS store (Credential Manager / Keychain)
+    accel = info["gpu_acceleration"]
+    print(f"acceleration: {accel}")
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::notice title=Hardware acceleration::{accel}")
     print(f"https/webengine/keyring: ok ({checks['keyring']['store']}, tls {checks['tls']})")
 
     # Real Douyin lookup: informational, since a CI machine abroad may get a captcha. It must never fail on TLS or a crash.

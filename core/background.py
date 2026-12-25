@@ -68,10 +68,15 @@ def ensure_background(repo, workspace, job_id, source, mix, token, limits, progr
     env["TORCH_HOME"] = str(workspace.root / "models" / "demucs")
     env["HF_HOME"] = str(workspace.root / "models" / "demucs" / "huggingface")
     env["HF_HUB_CACHE"] = str(workspace.root / "models" / "demucs" / "huggingface" / "hub")
-    device = "cuda" if mix["device"] in ("cuda", "auto") and cuda_available() else "cpu"
+    from utils.dependencies import mps_available
+    wants_gpu = mix["device"] in ("cuda", "auto")
+    # macOS has no CUDA; the Apple GPU (Metal/MPS) runs Demucs several times faster than the CPU.
+    device = "cuda" if wants_gpu and cuda_available() else "mps" if wants_gpu and mps_available() else "cpu"
     warnings = []
     if mix["device"] == "cuda" and device == "cpu":
         warnings.append("CUDA không khả dụng; tách nhạc bằng CPU.")
+    if device == "mps":
+        env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"  # rare ops without a Metal kernel run on the CPU instead of failing
     output = folder / "stems"
     def separate(selected):
         run_process(module_command("demucs.separate", "--two-stems", "vocals", "-n", "htdemucs",
@@ -82,9 +87,9 @@ def ensure_background(repo, workspace, job_id, source, mix, token, limits, progr
     except Cancelled:
         raise
     except StudioError:
-        if device != "cuda":
+        if device not in ("cuda", "mps"):
             raise
-        warnings.append("Tách nhạc CUDA thất bại; đã thử lại bằng CPU.")
+        warnings.append(f"Tách nhạc bằng {'CUDA' if device == 'cuda' else 'GPU Apple'} thất bại; đã thử lại bằng CPU.")
         separate("cpu")
     token.check()
     instrumental = output / "htdemucs" / original_path.stem / "no_vocals.wav"
