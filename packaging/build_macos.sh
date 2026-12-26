@@ -23,8 +23,9 @@ codesign --verify --deep --strict dist/AIVideoStudio.app
 stray=$(find dist/AIVideoStudio.app -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources ! -path "*/_CodeSignature/*" -print)
 if [ -n "$stray" ]; then
   echo "::warning title=Files written into the app by the smoke test::$(echo "$stray" | head -20 | tr '\n' ' ')"
-  find dist/AIVideoStudio.app -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources ! -path "*/_CodeSignature/*" -type f -delete
-  find dist/AIVideoStudio.app -depth -type d -empty -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources -delete
+  # Only Python byte-code caches are removed; anything else is kept and the app is re-signed below.
+  find dist/AIVideoStudio.app -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources -type f -name "*.pyc" -delete
+  find dist/AIVideoStudio.app -depth -type d -name __pycache__ -empty -delete
 fi
 if ! codesign --verify --deep --strict --verbose=2 dist/AIVideoStudio.app; then
   echo "::warning title=Seal changed by the smoke test::re-signing ad-hoc"
