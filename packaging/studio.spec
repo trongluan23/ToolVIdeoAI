@@ -1,5 +1,6 @@
 # PyInstaller spec: one shared folder with a windowed app and a console worker.
 # Windows: dist/AIVideoStudio/*.exe. macOS: dist/AIVideoStudio.app with both executables in Contents/MacOS.
+import importlib.util
 import os
 import shutil
 import sys
@@ -30,7 +31,14 @@ KEYRING_BACKEND = "keyring.backends.Windows" if os.name == "nt" else "keyring.ba
 hidden = [*own, "scripts.check_provider", "scripts.recover_translation", KEYRING_BACKEND,
           *collect_submodules("demucs", filter=lambda n: ".grids" not in n),
           *collect_submodules("rapidocr"), "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"]
-excludes = ["pytest", "tkinter", "matplotlib", "IPython", "tensorboard", "PySide6.QtQuick3D", "PySide6.Qt3DCore"]
+excludes = ["pytest", "tkinter", "matplotlib", "IPython", "tensorboard", "PySide6.QtQuick3D", "PySide6.Qt3DCore", "gradio"]
+if importlib.util.find_spec("vieneu"):
+    # Local VieNeu TTS. Only the v3 Turbo engines are bundled, not vieneu's web demo (gradio) or legacy engines.
+    # The ONNX engine runs on the CPU without torch; the PyTorch engine is only for NVIDIA GPUs, so macOS skips it.
+    datas += [*collect_data_files("vieneu"), *collect_data_files("sea_g2p"), *copy_metadata("vieneu")]
+    hidden += ["vieneu", "vieneu.factory", "vieneu.v3turbo", "vieneu._v3_turbo_engine.onnx_runtime_lite",
+               "vieneu._v3_turbo_engine.rep_history", *collect_submodules("vieneu_utils"), "sea_g2p", "tokenizers",
+               "onnxruntime", "soundfile", "soxr", *([] if MACOS else ["vieneu._v3_turbo_engine"])]
 
 common = dict(pathex=[str(ROOT)], binaries=binaries, datas=datas, hiddenimports=hidden, excludes=excludes,
               runtime_hooks=[str(ROOT / "packaging" / "rthook_tools.py")], noarchive=False)

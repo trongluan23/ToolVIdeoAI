@@ -1,5 +1,6 @@
 """Exercise the packaged app with a PATH holding only system folders (no Python, no FFmpeg).
-No cloud calls, no model downloads.
+No cloud calls and no model downloads, except the optional checks below.
+SMOKE_DOUYIN_URL=<url>: analyze one Douyin link. SMOKE_VIENEU=1: download the VieNeu model and read one sentence.
 
 Windows: smoke_packaged.py dist/AIVideoStudio
 macOS:   smoke_packaged.py dist/AIVideoStudio.app
@@ -81,6 +82,29 @@ with tempfile.TemporaryDirectory(prefix="studio đóng gói ", ignore_cleanup_er
     run("workers.seo", "--help")
     run("workers.model_download", "--help")
     print("workers: demucs, recovery, seo start")
+
+    if os.environ.get("SMOKE_VIENEU") == "1":
+        # The same worker call the app makes: model cache in its own folder, download allowed, one sentence.
+        import wave
+        clip, request = tmp / "vieneu câu 1.wav", tmp / "vieneu-request.json"
+        request.write_text(json.dumps({"voice": "Hải Đăng", "device": "auto", "items": [
+            {"id": "s1", "text": "Xin chào, đây là giọng đọc thử trên máy Mac.", "path": str(clip)}]}, ensure_ascii=False), encoding="utf-8")
+        vieneu_env = {**env, "HF_HOME": str(tmp / "vieneu-cache"), "HF_HUB_CACHE": str(tmp / "vieneu-cache" / "hub"),
+                      "HF_HUB_DISABLE_XET": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "PYTHONIOENCODING": "utf-8"}
+        started = time.monotonic()
+        done = subprocess.run([str(worker), "-m", "workers.vieneu_tts", str(request)], env=vieneu_env, cwd=tmp,
+                              capture_output=True, text=True, encoding="utf-8", timeout=2400)
+        events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+        if done.returncode != 0 or not clip.is_file():
+            raise SystemExit(f"FAIL vieneu: exit {done.returncode}\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}")
+        with wave.open(str(clip)) as w:
+            seconds = w.getnframes() / w.getframerate()
+        backend = next((e["backend"] for e in events if "backend" in e), "?")
+        assert 1.0 < seconds < 15.0, f"vieneu clip is {seconds:.2f} s"
+        note = f"vieneu: {seconds:.1f} s of speech on {backend}, {time.monotonic() - started:.0f} s with model download"
+        print(note)
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(f"::notice title=VieNeu::{note}")
 
     probe = subprocess.Popen([str(gui), "--workspace", str(tmp / "gui")], env=env, cwd=tmp)
     time.sleep(15)

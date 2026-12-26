@@ -31,7 +31,7 @@ jobs:
       - name: Install app
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[test,desktop,speech,translation,render,narration,ocr]"
+          python -m pip install -e ".[test,desktop,speech,translation,render,narration,ocr,vieneu]"
       - name: Doctor
         run: python main.py doctor
       - name: Tests
@@ -65,10 +65,12 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -e ".[desktop,speech,translation,ocr,narration,render,separation,build]"
+          .venv/bin/python -m pip install -e ".[desktop,speech,translation,ocr,narration,render,separation,vieneu,build]"
       - name: Build, sign ad-hoc and smoke-test the .app
         env:
           SMOKE_DOUYIN_URL: https://www.douyin.com/video/7720547540264930586
+          # Downloads the VieNeu model (free, Hugging Face) and reads one sentence with the packaged worker.
+          SMOKE_VIENEU: "1"
         shell: bash
         run: |
           set +e
