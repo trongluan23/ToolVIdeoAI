@@ -19,6 +19,18 @@ dylibbundler -of -b -cd -x "$bin/ffmpeg" -x "$bin/ffprobe" -d "$bin/libs" -p @ex
 codesign --force --deep --sign - dist/AIVideoStudio.app
 codesign --verify --deep --strict dist/AIVideoStudio.app
 "$python" packaging/smoke_packaged.py dist/AIVideoStudio.app
+# Running the app can leave caches inside the bundle (e.g. compiled files of a library); they break the seal.
+stray=$(find dist/AIVideoStudio.app -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources ! -path "*/_CodeSignature/*" -print)
+if [ -n "$stray" ]; then
+  echo "::warning title=Files written into the app by the smoke test::$(echo "$stray" | head -20 | tr '\n' ' ')"
+  find dist/AIVideoStudio.app -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources ! -path "*/_CodeSignature/*" -type f -delete
+  find dist/AIVideoStudio.app -depth -type d -empty -newer dist/AIVideoStudio.app/Contents/_CodeSignature/CodeResources -delete
+fi
+if ! codesign --verify --deep --strict --verbose=2 dist/AIVideoStudio.app; then
+  echo "::warning title=Seal changed by the smoke test::re-signing ad-hoc"
+  codesign --force --deep --sign - dist/AIVideoStudio.app
+  codesign --verify --deep --strict dist/AIVideoStudio.app
+fi
 version=$("$python" -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
 zip="dist/AIVideoStudio-${version}-macOS-$(uname -m).zip"
 rm -f "$zip"
