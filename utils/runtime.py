@@ -10,7 +10,7 @@ MACOS = sys.platform == "darwin"
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[1]
 WORKER_EXE = "AIVideoStudioWorker.exe" if WINDOWS else "AIVideoStudioWorker"
 APP_NAME = "AI Video Studio"
-WORKER_MODULES = ("app.cli", "workers.download", "workers.speech", "workers.seo", "workers.model_download", "demucs.separate",
+WORKER_MODULES = ("app.cli", "workers.download", "workers.speech", "workers.seo", "workers.model_download", "workers.vieneu_tts", "demucs.separate",
                   "scripts.check_provider", "scripts.recover_translation")
 
 

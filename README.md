@@ -66,6 +66,12 @@ Chạy `main.py` không đối số cũng mở giao diện. Cài đặt mới: c
 
 API key không ghi vào JSON/SQLite/log. Cài đặt lưu ở `.studio/settings.json`, job lưu ở SQLite. Quyền sử dụng/cloud/tải model không được tự bật sau khi mở lại. Khi đóng ứng dụng có job chạy, ứng dụng yêu cầu hủy nội bộ và chờ dọn subprocess trước khi đóng. Job chưa xong từ lần crash được đánh dấu gián đoạn, cần chọn tiếp tục; không tự phát sinh phí sau restart.
 
+### Giọng VieNeu TTS (chạy trên máy)
+
+Mỗi lần bấm **Sinh giọng…** (hoặc mục Sinh giọng thuyết minh trong menu task, hay **Xử lý tự động…**), app hỏi dùng **AI33** (cloud, tính credits) hay **VieNeu TTS** (trên máy, miễn phí), kèm giọng của từng dịch vụ (25 giọng có sẵn của VieNeu‑TTS v3 Turbo) và thiết bị. Lựa chọn và giọng của cả hai dịch vụ được nhớ cho lần sau; **Cài đặt → Giọng đọc** đặt giá trị chọn sẵn. CLI: `narrate <job> --provider vieneu [--voice-id "Mai Anh"] [--device auto]`, AI33 vẫn cần `--cloud-consent`. VieNeu đọc từng câu trên máy, không gửi bản dịch lên cloud và không tính phí. Khoảng lặng thừa đầu/cuối mỗi câu được cắt. Mỗi câu bắt đầu tại `start_ms`, trễ tối đa 300 ms nếu câu trước chưa dứt; câu dài hơn khoảng thời gian được tăng tốc tối đa 1,4×, nếu vẫn dài thì đoạn đó được đánh dấu "lấn sang câu sau" để rút gọn. Câu cuối vượt cuối video làm task dừng, không cắt lời. Câu không đổi được dùng lại khi tạo lại giọng (`vieneu-narration/clips` trong workspace task).
+
+Cài thư viện: `.venv\Scripts\python.exe -m pip install -e ".[vieneu]"`. Model (~1 GB, Hugging Face `pnnbao-ump/VieNeu-TTS-v3-Turbo`) chỉ được tải khi tích **Cho phép tải model VieNeu lần này**, và nằm trong `models/vieneu` của thư mục dữ liệu. Mặc định **Tự động**: dùng GPU NVIDIA (PyTorch CUDA) nếu có, không có GPU, thiếu file model GPU hoặc CUDA lỗi thì tự chuyển sang CPU (ONNX Runtime) và ghi cảnh báo. Máy này dùng `torch 2.11.0+cu128` (driver hỗ trợ CUDA 12.8), cài bằng `pip install torch==2.11.0+cu128 torchaudio==2.11.0+cu128 transformers --extra-index-url https://download.pytorch.org/whl/cu128`. Bản cài đặt `.exe` hiện tại chưa kèm VieNeu.
+
 ## Ghép file thuyết minh có sẵn
 
 Chọn video trong thư viện → **Thêm file thuyết minh…** trong bảng Xử lý → chọn WAV, MP3, M4A hoặc định dạng âm thanh FFmpeg đọc được. Nếu là video mới, chọn **Chỉ tải / nhập video gốc**, xác nhận quyền sử dụng và nhập xong trước; không cần nhận diện/dịch. Không cần API key hoặc tạo giọng AI33.
@@ -86,6 +92,12 @@ output/
   previews/      Video Bản sửa để xem trước
   seo/           Bộ nội dung SEO YouTube (.youtube-seo.txt)
 ```
+
+### Xuất phụ đề .srt
+
+Mở task có lời thoại → bấm **Xuất SRT** ở đầu bảng Lời thoại, hoặc **Xuất phụ đề .srt** ở bước 5 → chọn **Phụ đề bản dịch** hoặc **Phụ đề lời gốc** → chọn nơi lưu. Mặc định lưu trong thư mục `transcripts` với tên `…_ban_dich.srt` / `…_loi_goc.srt`. Chữ đang sửa được lưu trước khi xuất; đoạn chưa có nội dung được bỏ qua và báo số lượng. Bước này chạy trên máy, không gọi AI. File thuyết minh `JOB_ID.narration.srt` không bị thay đổi.
+
+**Dùng để tạo giọng khi AI33 lỗi:** không cần API key; xuất được cả khi bước tạo giọng thất bại. Khi bản dịch đủ câu và không chồng thời gian, nội dung **Phụ đề bản dịch** giống hệt SRT app gửi AI33. Đưa file này vào công cụ tạo giọng khác, rồi dùng **Thêm file thuyết minh…** để ghép audio nhận về vào video.
 
 ### Tạo SEO YouTube (Tiêu đề, Mô tả, Mốc thời gian, Hashtag & Tags)
 
@@ -263,7 +275,8 @@ Mã nguồn chạy được trên macOS 12 trở lên (Apple Silicon hoặc Inte
 
 - Dữ liệu của bản đóng gói nằm ở `~/Library/Application Support/AI Video Studio/data`, video xuất mặc định vào `~/Movies/AI Video Studio`.
 - Phông mặc định là Arial thay cho Segoe UI (dự án tạo trên Windows dùng Segoe UI sẽ tự chuyển sang Arial). Phông được tìm trong `/System/Library/Fonts`, `/Library/Fonts`, `~/Library/Fonts`.
-- Không có NVENC: xuất video dùng CPU libx264. Nhận diện lời thoại và Demucs chạy trên CPU.
+- Không có NVENC: xuất video dùng bộ mã hóa phần cứng Apple (VideoToolbox), tự lùi về CPU libx264 nếu lỗi. Demucs chạy trên GPU Apple (MPS) khi chọn thiết bị auto/cuda. Nhận diện lời thoại chạy CPU với toàn bộ nhân hiệu năng.
+- VieNeu TTS chạy bằng CPU (ONNX, không cần torch); model khoảng 1 GB tải lần đầu khi được cho phép.
 - API key lưu trong Keychain qua `keyring`.
 
 Chạy từ mã nguồn trên Mac:
@@ -277,4 +290,4 @@ bash scripts/setup.sh
 
 Đóng gói `.app`: `bash scripts/setup.sh --build` rồi `bash packaging/build_macos.sh`. Kết quả là `dist/AIVideoStudio.app` và file zip, ký ad-hoc, **chưa notarize**: lần đầu mở cần chuột phải → Open (hoặc `xattr -dr com.apple.quarantine AIVideoStudio.app`).
 
-Kiểm thử bản macOS từ máy Windows: workflow `.github/workflows/macos.yml` chạy toàn bộ pytest và build + smoke test `.app` trên máy macOS thật của GitHub Actions, rồi đính kèm file zip vào lượt chạy. Không dùng máy ảo macOS trên PC không phải của Apple vì vi phạm giấy phép macOS và thường không ổn định.
+Kiểm thử bản macOS từ máy Windows: workflow `.github/workflows/macos.yml` chạy toàn bộ pytest và build + smoke test `.app` trên máy macOS thật của GitHub Actions, rồi đính kèm file .dmg vào lượt chạy. Không dùng máy ảo macOS trên PC không phải của Apple vì vi phạm giấy phép macOS và thường không ổn định.

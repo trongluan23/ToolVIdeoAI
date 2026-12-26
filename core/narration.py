@@ -1,4 +1,4 @@
-"""AI33 speech cache and SRT narration dispatch."""
+"""Narration dispatch: AI33 (one cloud SRT request, cached) or VieNeu TTS (local, per sentence)."""
 import json
 import math
 import os
@@ -61,7 +61,7 @@ def translation_input(repo, workspace, job_id):
     return path, text
 
 
-def prepare_narration(repo, workspace, job_id, settings, *, mix=None):
+def prepare_narration(repo, workspace, job_id, settings, *, mix=None, allow_model_download=False):
     settings = validate_settings(settings)
     from storage.narration_settings import validate_mix
     mix = validate_mix(mix or {})
@@ -75,7 +75,10 @@ def prepare_narration(repo, workspace, job_id, settings, *, mix=None):
     with repo.db:
         config = json.loads(job["config_json"])
         config["external_narration_active"] = False
-        config.update(next_action="tts", tts_remix_only=False, tts=settings, tts_mix=mix, tts_consent=True, narration_translation_hash=sha256(path), tts_mode="srt")
+        local = settings["provider"] == "vieneu"
+        # VieNeu speaks sentence by sentence on this machine (timeline mode); AI33 receives one SRT.
+        config.update(next_action="tts", tts_remix_only=False, tts=settings, tts_mix=mix, tts_consent=True, narration_translation_hash=sha256(path),
+                      tts_mode="timeline" if local else "srt", tts_allow_model_download=bool(allow_model_download) and local)
         repo.db.execute("UPDATE jobs SET config_json=?, status='queued', stage='tts', progress=NULL, error_code=NULL, error_message=NULL, updated_at=? WHERE id=?",
                         (json.dumps(config), now(), job_id))
         repo.db.execute("DELETE FROM archived_jobs WHERE job_id=?", (job_id,))
@@ -95,6 +98,8 @@ def recover_remote_id(repo, workspace, job_id, remote_id):
     config = json.loads(job["config_json"])
     if config.get("next_action") != "tts":
         raise StudioError("tts_state", "Task này chưa được yêu cầu tạo giọng.")
+    if validate_settings(config["tts"])["provider"] != "ai33":
+        raise StudioError("tts_provider", "Task này tạo giọng bằng VieNeu trên máy; không có mã xử lý AI33 để khôi phục.")
     text = active_speech_text(repo, workspace, job_id)
     _, checkpoint = cache_paths(workspace.owned(job_id), text, validate_settings(config["tts"]), input_format="srt")
     atomic_json(checkpoint, {"state": "accepted", "task_id": task_id(remote_id.strip())})
@@ -119,6 +124,9 @@ def run_narration(repo, workspace, job_id, config, token, limits, progress, *, c
     if config.get("tts_remix_only"):
         from core.remix import run_remix
         return run_remix(repo, workspace, job_id, config, token, limits, progress)
+    if validate_settings(config["tts"])["provider"] == "vieneu":
+        from core.vieneu_narration import run_vieneu
+        return run_vieneu(repo, workspace, job_id, config, token, limits, progress)
     _require_srt_mode(config)
     from core.srt_narration import run_srt
     return run_srt(repo, workspace, job_id, config, token, limits, progress, client=client, poll_interval=poll_interval)

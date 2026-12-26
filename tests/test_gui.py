@@ -18,6 +18,9 @@ def window(tmp_path, monkeypatch, qt_app):
     app = qt_app
     window = StudioWindow(tmp_path / "studio")
     monkeypatch.setattr(window, "ensure_stt_model", lambda wanted: wanted)  # no modal download question
+    from PySide6.QtWidgets import QDialog
+    # No modal voice picker: keep the preselected service (the one chosen in Cài đặt → Giọng đọc).
+    monkeypatch.setattr("app.voice_dialog.VoiceProviderDialog.exec", lambda self: QDialog.DialogCode.Accepted)
     monkeypatch.setattr(window, "error", lambda exc: pytest.fail(f"Unexpected UI error: {type(exc).__name__}: {exc}"))
     yield window
     if window.queue.active:
@@ -1106,3 +1109,52 @@ def test_in_app_browser_login_updates_cookie_source_and_can_clear(window, monkey
     window.clear_browser_session()
     assert window.cookie_source.currentData() == "none"
     assert not window.clear_app_cookies_button.isEnabled()
+
+
+def test_voice_settings_switch_to_vieneu_and_reload(window, tmp_path):
+    window.tts_provider.setCurrentIndex(window.tts_provider.findData("vieneu"))
+    assert window.vieneu_box.isHidden() is False and window.ai33_box.isHidden()
+    window.vieneu_voice.setCurrentText("Mai Anh"); window.vieneu_device.setCurrentIndex(window.vieneu_device.findData("auto"))
+    window.save_tts_settings()
+    from storage.narration_settings import load_settings
+    assert load_settings(window.workspace) == {"provider": "vieneu", "voice_id": "Mai Anh", "speed": 1.0, "device": "auto"}
+    window.tts_provider.setCurrentIndex(window.tts_provider.findData("ai33"))
+    assert window.ai33_box.isHidden() is False and window.vieneu_box.isHidden()
+
+
+def test_generation_asks_service_each_time_and_remembers_both_voices(window, monkeypatch):
+    from dataclasses import asdict
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    from app.voice_dialog import VoiceProviderDialog
+    from core.segments import Segment
+    from storage.narration_settings import load_settings, load_voices
+    from utils.common import atomic_json, sha256
+    job, folder = window.workspace.create()
+    cfg = window.build_config(); cfg["mode"] = "translate"
+    window.repo.create(job, None, "sample.mp4", cfg, folder)
+    path = folder / "translation.json"; atomic_json(path, {"segments": [asdict(Segment("s1", 0, 1000, "你好", "Xin chào"))]})
+    window.repo.save_artifact(job, "translation", path, "input", "config", sha256(path))
+    window.repo.update(job, "running"); window.repo.update(job, "completed")
+    window.tts_voice.setText("vbee:fixture")
+    monkeypatch.setattr("storage.credentials.get_key", lambda provider: None)   # VieNeu needs no AI33 key
+    seen = []
+    def pick_vieneu(dialog):
+        seen.append((dialog.ai33_voice.text(), dialog.ai33_note.isHidden()))
+        dialog.vieneu.setChecked(True); dialog.vieneu_voice.setCurrentText("Mai Anh")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(VoiceProviderDialog, "exec", pick_vieneu)
+    messages = []
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *a: messages.append(text) or QMessageBox.StandardButton.Yes)
+    queued = []; monkeypatch.setattr(window.queue, "enqueue", queued.append)
+    window.narrate_job(job)
+    assert seen == [("vbee:fixture", False)]          # AI33 voice offered, missing key shown
+    assert queued == [job] and "VieNeu" in messages[0] and "Mai Anh" in messages[0]
+    config = json.loads(window.repo.get(job)["config_json"])
+    assert config["tts"]["provider"] == "vieneu" and config["tts_mode"] == "timeline"
+    assert load_settings(window.workspace)["provider"] == "vieneu" and window.tts_provider.currentData() == "vieneu"
+    voices = load_voices(window.workspace)
+    assert voices["ai33"]["voice_id"] == "vbee:fixture" and voices["vieneu"]["voice_id"] == "Mai Anh"
+    monkeypatch.setattr(VoiceProviderDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected)
+    window.repo.update(job, "running"); window.repo.update(job, "completed")
+    queued.clear(); window.narrate_job(job)
+    assert queued == []                                 # cancelling the picker starts nothing

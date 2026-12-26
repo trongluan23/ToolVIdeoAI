@@ -103,9 +103,12 @@ class StudioWindow(QMainWindow):
             if self.device.currentText() == "cpu": self.device.setCurrentText("auto")
         if (self.workspace.root / "narration-settings.json").exists():
             try:
-                from storage.narration_settings import load_mix, load_settings as load_tts
-                tts, mix = load_tts(self.workspace), load_mix(self.workspace)
-                self.tts_voice.setText(tts["voice_id"]); self.tts_speed.setValue(1.0)
+                from storage.narration_settings import load_mix, load_settings as load_tts, load_voices
+                mix = load_mix(self.workspace)
+                for voice in load_voices(self.workspace).values():
+                    self.apply_tts_widgets(voice, select=False)
+                self.apply_tts_widgets(load_tts(self.workspace))
+                self.tts_speed.setValue(1.0)
                 self.keep_background.setChecked(mix["enabled"])
                 self.background_source.setCurrentIndex(self.background_source.findData(mix["source"]))
                 self.background_gain.setValue(round(mix["gain"] * 100))
@@ -113,7 +116,7 @@ class StudioWindow(QMainWindow):
                 self.ducking_strength.setCurrentIndex(self.ducking_strength.findData(mix["ducking_strength"]))
                 self.background_device.setCurrentText(mix["device"])
             except (StudioError, ValueError, OSError):
-                self.statusBar().showMessage("Kiểm tra lại cấu hình giọng đọc AI33.")
+                self.statusBar().showMessage("Kiểm tra lại cấu hình giọng đọc.")
         self.set_translation_service_fields(read_service(self.workspace))
         self.load_channel_tag_ui_defaults()
         self.update_translation_controls()
@@ -463,7 +466,7 @@ class StudioWindow(QMainWindow):
         self.automatic_continue.setVisible(auto_pending and not busy); self.automatic_continue.setEnabled(not busy)
         self.automatic_start.setEnabled(not busy and has_src); self.automatic_start.setVisible(not auto_pending)
         self.automatic_subtitles.setVisible(not busy)
-        self.automatic_hint.setText("Nhận diện + OCR → dịch → AI33 → ghép âm → phụ đề. Xuất video thủ công." if not busy else "Đang xử lý; nút tự động sẽ dùng được khi task dừng hoặc hoàn tất.")
+        self.automatic_hint.setText("Nhận diện + OCR → dịch → giọng AI33/VieNeu → ghép âm → phụ đề. Xuất video thủ công." if not busy else "Đang xử lý; nút tự động sẽ dùng được khi task dừng hoặc hoàn tất.")
 
         path = Path(src_art["path"]) if src_art else Path(job["local_source"] or "")
         preview = self.valid_revised_preview(job_id)
@@ -659,17 +662,22 @@ class StudioWindow(QMainWindow):
             from core.automatic import automatic_settings, prepare_existing
             from storage.credentials import get_key
             from utils.subtitle_style import resolve_font
-            settings = automatic_settings({"voice_id": self.tts_voice.text(), "speed": 1.0}, self.current_mix_settings(),
+            if not (choice := self.choose_voice("Giọng đọc cho xử lý tự động")): return
+            settings = automatic_settings(choice[0], self.current_mix_settings(),
                                           self.automatic_subtitles.currentData(), self.current_subtitle_style())
             current = self.build_config(); translation = current["translation"]; translation.update(read_service(self.workspace))
             if settings["subtitles"] != "off": resolve_font(settings["subtitle_style"]["font_name"])
-            if not get_key(translation["provider"]) or not get_key("ai33"):
-                raise StudioError("missing_api_key", "Lưu key dịch và AI33 trước khi chạy tự động.")
+            local_voice = settings["tts"]["provider"] == "vieneu"
+            if not get_key(translation["provider"]) or (not local_voice and not get_key("ai33")):
+                raise StudioError("missing_api_key", "Lưu key dịch" + ("" if local_voice else " và AI33") + " trước khi chạy tự động.")
+            settings["tts_allow_model_download"] = choice[1]
+            voice_note = (f"giọng VieNeu {settings['tts']['voice_id']} trên máy (không tính phí)" if local_voice
+                          else f"SRT bằng giọng AI33 {settings['tts']['voice_id']}; có thể dùng quota/credits")
             sub_note = {"auto": "Tự chọn vùng phụ đề từ OCR; thiếu bằng chứng dùng dải đen dưới. ",
                         "bands": "Chèn phụ đề trong dải đen dưới. ", "off": "Không chèn phụ đề. "}[settings["subtitles"]]
             if not self._confirm("Xử lý tự động",
-                f"Nhận diện + OCR → dịch → tạo giọng AI33 → ghép âm → chèn phụ đề trên cùng task. Dùng lại kết quả còn hợp lệ.\n"
-                f"Nếu cần, dịch qua {translation['provider']} / {translation['model']}, tạo SRT bằng giọng AI33 {settings['tts']['voice_id']}; có thể dùng quota/credits.\n"
+                f"Nhận diện + OCR → dịch → tạo giọng {'VieNeu' if local_voice else 'AI33'} → ghép âm → chèn phụ đề trên cùng task. Dùng lại kết quả còn hợp lệ.\n"
+                f"Nếu cần, dịch qua {translation['provider']} / {translation['model']} (có thể dùng quota), tạo {voice_note}.\n"
                 f"{sub_note}Ước lượng kiểu/cỡ chữ theo phụ đề gốc; thiếu mẫu rõ sẽ dùng định dạng bạn chọn. Dừng ở Bản sửa. Nhập/tải và xuất MP4 do bạn thực hiện thủ công."):
                 return
             if not self.repo.artifact(job_id, "transcript"):
@@ -953,7 +961,7 @@ class StudioWindow(QMainWindow):
         if state == "running" and config.get("tts_remix_only"): return STAGES.get(job["stage"], "Trộn lại âm thanh")
         if nxt == "tts":
             if state == "completed": return "Có Bản sửa" if config.get("tts_mode") in ("timeline", "srt") else "Có thuyết minh"
-            if state == "running": return STAGES[job["stage"]] if job["stage"] in ("preview", "mixing", "separation") else "Đang tạo giọng AI33"
+            if state == "running": return STAGES[job["stage"]] if job["stage"] in ("preview", "mixing", "separation") else "Đang tạo giọng VieNeu" if (config.get("tts") or {}).get("provider") == "vieneu" else "Đang tạo giọng AI33"
         if state == "completed": return "Đã dịch" if job["mode"] == "translate" else "Có lời thoại" if job["mode"] == "transcribe" else "Đã tải"
         if state == "awaiting_review": return "Chờ duyệt bản dịch" if job["mode"] == "translate" else "Có lời thoại"
         if state == "running": return STAGES.get(job["stage"], "Đang xử lý")
@@ -981,6 +989,8 @@ class StudioWindow(QMainWindow):
             elif action == "narrate": self.narrate_job(job_id)
             elif action == "listen": self.listen_narration(job_id)
             elif action == "recover_tts":
+                if (json.loads(self.repo.get(job_id)["config_json"]).get("tts") or {}).get("provider") == "vieneu":
+                    raise StudioError("tts_provider", "Task này tạo giọng bằng VieNeu trên máy; không có mã AI33 để khôi phục. Bấm Tiếp tục để dùng lại các câu đã tạo.")
                 remote, ok = QInputDialog.getText(self, "Khôi phục xử lý AI33", "Mã tác vụ AI33 của đúng kịch bản/giọng này (không phải mã task trong ứng dụng):")
                 if ok:
                     from core.narration import recover_remote_id
@@ -1254,12 +1264,13 @@ class StudioWindow(QMainWindow):
         self.editor.setEditTriggers(triggers if editable else QTableWidget.EditTrigger.NoEditTriggers)
         can_resume = job["mode"] == "translate" and job["status"] in STOPPED_STATES and not queued
         self.resume_review_button.setEnabled(can_resume); self.resume_review_button.setVisible(can_resume)
-        self.resume_review_button.setText("Tiếp tục ghép file thuyết minh" if nxt == "import_narration" else "Tiếp tục chèn phụ đề" if nxt == "region_subtitles" else "Xuất lại video" if nxt == "export" else "Tiếp tục trộn âm thanh" if remixing else "Tiếp tục tạo giọng AI33" if nxt == "tts" else "Tiếp tục dịch phần còn lại")
+        self.resume_review_button.setText("Tiếp tục ghép file thuyết minh" if nxt == "import_narration" else "Tiếp tục chèn phụ đề" if nxt == "region_subtitles" else "Xuất lại video" if nxt == "export" else "Tiếp tục trộn âm thanh" if remixing else "Tiếp tục tạo giọng" if nxt == "tts" else "Tiếp tục dịch phần còn lại")
         self.narrate_button.setVisible(job["mode"] == "translate" and job["status"] in ("awaiting_review", "completed") and not queued)
         self.stop_review_button.setEnabled(queued); self.stop_review_button.setVisible(queued)
         if queued:
             msg = ("Đang ghép file thuyết minh trên máy; không gọi AI33." if nxt == "import_narration" else "Đang làm mờ và chèn phụ đề trên máy, không gọi AI." if nxt == "region_subtitles"
                    else "Đang xuất video trên máy, không gọi AI33." if nxt == "export" else "Đang trộn âm thanh trên máy, không gọi AI33." if remixing
+                   else "Đang tạo giọng VieNeu trên máy; các câu đã xong được giữ để tiếp tục." if nxt == "tts" and (config.get("tts") or {}).get("provider") == "vieneu"
                    else "Đang xử lý giọng đọc AI33. Mã xử lý được lưu để tiếp tục; dừng trong ứng dụng không đảm bảo dừng tính credits." if nxt == "tts"
                    else "Đang tiếp tục job này; các đoạn đã dịch được giữ nguyên. Có thể dừng và tiếp tục sau.")
             self.review_error.setText(msg)
@@ -1267,7 +1278,7 @@ class StudioWindow(QMainWindow):
             text = "Đã chạm hạn mức dịch. Bản dịch đã được lưu. Chờ hạn mức phục hồi rồi bấm Tiếp tục dịch phần còn lại." if job["error_code"] == "provider_quota" else f"Đã dừng · {job['error_code']}: {job['error_message']}"
             self.review_error.setText(text); self.review_error.setToolTip(f"{job['error_code']}: {job['error_message']}")
         elif job["status"] in ("cancelled", "interrupted"):
-            self.review_error.setText("Đã dừng chèn phụ đề; Bản sửa trước vẫn được giữ. Có thể tiếp tục trên máy." if nxt == "region_subtitles" else "Đã dừng. Bấm Tiếp tục tạo giọng AI33 để dùng lại mã xử lý đã lưu." if nxt == "tts" else "Job đã dừng. Bấm Tiếp tục dịch phần còn lại để tiếp tục từ kết quả đã lưu.")
+            self.review_error.setText("Đã dừng chèn phụ đề; Bản sửa trước vẫn được giữ. Có thể tiếp tục trên máy." if nxt == "region_subtitles" else "Đã dừng. Bấm Tiếp tục tạo giọng để dùng lại phần đã có (mã xử lý AI33 hoặc các câu VieNeu đã tạo)." if nxt == "tts" else "Job đã dừng. Bấm Tiếp tục dịch phần còn lại để tiếp tục từ kết quả đã lưu.")
         else: self.review_error.clear()
         self.review_error.setVisible(bool(self.review_error.text()))
 
@@ -1290,7 +1301,7 @@ class StudioWindow(QMainWindow):
                     mask_mode=plan.get("mask_mode", "blur"), crop_top=plan.get("crop_top", 0), crop_bottom=plan.get("crop_bottom", 0),
                     band_top=plan.get("band_top", 6), band_bottom=plan.get("band_bottom", 10))
             self.queue.enqueue(self.review_job); self.update_review_controls(self.repo.get(self.review_job))
-            self.statusBar().showMessage("Đã yêu cầu tiếp tục chèn phụ đề local." if nxt == "region_subtitles" else "Đã yêu cầu tiếp tục tạo giọng từ checkpoint AI33." if nxt == "tts" else "Đã yêu cầu tiếp tục job; chỉ dịch các đoạn còn thiếu.")
+            self.statusBar().showMessage("Đã yêu cầu tiếp tục chèn phụ đề local." if nxt == "region_subtitles" else "Đã yêu cầu tiếp tục tạo giọng từ checkpoint." if nxt == "tts" else "Đã yêu cầu tiếp tục job; chỉ dịch các đoạn còn thiếu.")
         except Exception as exc: self.error(exc)
 
     def stop_review(self):
@@ -1449,9 +1460,47 @@ class StudioWindow(QMainWindow):
     def save_tts_settings(self):
         try:
             from storage.narration_settings import save_settings
-            save_settings(self.workspace, {"voice_id": self.tts_voice.text(), "speed": 1.0, "mix": self.current_mix_settings()})
-            self.statusBar().showMessage("Đã lưu giọng AI33 dùng chung. Chọn task có bản dịch → Khác → Tạo giọng.")
+            saved = save_settings(self.workspace, {**self.current_tts_settings(), "mix": self.current_mix_settings()})
+            name = "VieNeu (chạy trên máy)" if saved["provider"] == "vieneu" else "AI33"
+            self.statusBar().showMessage(f"Đã lưu giọng {name} dùng chung. Chọn task có bản dịch → Khác → Tạo giọng.")
         except Exception as exc: self.error(exc)
+
+    def apply_tts_widgets(self, settings, select=True):
+        if settings["provider"] == "vieneu":
+            self.vieneu_voice.setCurrentText(settings["voice_id"]); self.vieneu_device.setCurrentIndex(max(0, self.vieneu_device.findData(settings["device"])))
+        else:
+            self.tts_voice.setText(settings["voice_id"])
+        if select:
+            self.tts_provider.setCurrentIndex(self.tts_provider.findData(settings["provider"]))
+
+    def choose_voice(self, title):
+        """Ask which service and voice to use for this generation; remembers the choice. None when cancelled."""
+        from PySide6.QtWidgets import QDialog
+        from app.voice_dialog import VoiceProviderDialog
+        from storage.credentials import get_key
+        from storage.narration_settings import load_voices, save_settings, validate_settings
+        voices = load_voices(self.workspace)
+        for provider in ("ai33", "vieneu"):   # unsaved edits in Cài đặt → Giọng đọc win over the stored voice
+            try:
+                voices[provider] = validate_settings(self.current_tts_settings(provider))
+            except StudioError:
+                pass
+        dialog = VoiceProviderDialog(self, voices, self.tts_provider.currentData(), has_ai33_key=bool(get_key("ai33")),
+                                     allow_download=self.vieneu_model_consent.isChecked(), title=title)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        settings = dialog.settings()
+        self.apply_tts_widgets(settings)
+        self.vieneu_model_consent.setChecked(dialog.allow_download())
+        for other in dialog.other_voices():
+            self.apply_tts_widgets(other, select=False)
+        save_settings(self.workspace, {**settings, "mix": self.current_mix_settings()}, others=dialog.other_voices())
+        return settings, dialog.allow_download()
+
+    def current_tts_settings(self, provider=None):
+        if (provider or self.tts_provider.currentData()) == "vieneu":
+            return {"provider": "vieneu", "voice_id": self.vieneu_voice.currentText(), "speed": 1.0, "device": self.vieneu_device.currentData()}
+        return {"provider": "ai33", "voice_id": self.tts_voice.text(), "speed": 1.0}
 
     def current_mix_settings(self):
         return {"enabled": self.keep_background.isChecked(), "source": self.background_source.currentData(),
@@ -1476,6 +1525,39 @@ class StudioWindow(QMainWindow):
             self.release_player_if_using(job_id=job_id)
             prepare_export(self.repo, self.workspace, job_id, path, overwrite=True, cleanup_preview=True)
             self.queue.enqueue(job_id); self.refresh_jobs(); self.tabs.setCurrentIndex(0)
+        except Exception as exc: self.error(exc)
+
+    def subtitle_rows(self):
+        """Saved translation first: a task that failed at the voice step may show only the transcript or a partial file."""
+        if not self.review_job: return []
+        art = self.repo.artifact(self.review_job, "translation")
+        if art and Path(art["path"]).is_file(): return validate_segments(json.loads(Path(art["path"]).read_text(encoding="utf-8"))["segments"])
+        return self.review_rows
+
+    def update_srt_menu(self):
+        try: rows = self.subtitle_rows()
+        except (OSError, ValueError, KeyError, StudioError): rows = self.review_rows
+        for kind, field, text in (("translation", "translated_text", "Phụ đề bản dịch"), ("source", "source_text", "Phụ đề lời gốc")):
+            ready = any(r[field].strip() for r in rows)
+            self.srt_actions[kind].setEnabled(ready); self.srt_actions[kind].setText(text + ("…" if ready else " (chưa có)"))
+
+    def export_subtitles(self, kind):
+        if not self.review_job: return
+        try:
+            self.save_pending_review()
+            from core.subtitle_export import export_srt
+            from storage.output_paths import output_directory
+            job = self.repo.get(self.review_job); config, rows = json.loads(job["config_json"]), self.subtitle_rows()
+            name = Path(job["local_source"] or job["id"]).stem[:100] + ("_ban_dich.srt" if kind == "translation" else "_loi_goc.srt")
+            path, _ = QFileDialog.getSaveFileName(self, "Xuất phụ đề SRT", str(output_directory(config, "transcripts") / name), "Phụ đề SRT (*.srt)")
+            if not path: return
+            if Path(path).suffix.lower() != ".srt":
+                path += ".srt"  # the save dialog only asked about overwriting the name without the suffix
+                if Path(path).exists() and not self._confirm("Ghi đè file phụ đề", f"File đã có: {path}\nGhi đè file này?"): return
+            written, skipped = export_srt(rows, kind, path)
+            overlaps = sum(b["start_ms"] < a["end_ms"] for a, b in zip(rows, rows[1:])) if kind == "translation" else 0
+            self.statusBar().showMessage(f"Đã xuất {written} câu phụ đề: {path}" + (f" · Bỏ qua {skipped} đoạn chưa có nội dung." if skipped else "")
+                                         + (f" · {overlaps} câu chồng thời gian, giọng đọc có thể đè nhau." if overlaps else ""))
         except Exception as exc: self.error(exc)
 
     def _paint_swatch(self, btn, color_hex):
@@ -1694,15 +1776,16 @@ class StudioWindow(QMainWindow):
             from storage.narration_settings import load_mix, load_settings
             if self.review_job == job_id: self.save_pending_review()
             translation_input(self.repo, self.workspace, job_id)
-            if not (self.workspace.root / "narration-settings.json").exists():
-                self.tabs.setCurrentIndex(4); self.settings_sections.setCurrentIndex(3)
-                raise StudioError("tts_voice", "Nhập Voice ID, lưu giọng đọc và key AI33 trước khi tạo thuyết minh.")
-            settings, mix = load_settings(self.workspace), load_mix(self.workspace)
+            if not (choice := self.choose_voice("Sinh giọng thuyết minh")): return
+            settings, allow_model = choice
+            mix = load_mix(self.workspace)
             mix["allow_model_download"] = self.background_model_consent.isChecked()
+            rows = json.loads((self.workspace.owned(job_id) / "translation.json").read_text(encoding="utf-8"))["segments"]
+            if settings["provider"] == "vieneu":
+                return self.narrate_job_vieneu(job_id, settings, mix, rows, allow_model)
             if not get_key("ai33"):
                 self.tabs.setCurrentIndex(4); self.settings_sections.setCurrentIndex(3)
                 raise StudioError("missing_api_key", "Lưu API key AI33 trong tab Giọng đọc trước khi tạo thuyết minh.")
-            rows = json.loads((self.workspace.owned(job_id) / "translation.json").read_text(encoding="utf-8"))["segments"]
             srt = build_srt(rows)
             approx = sum(APPROXIMATION_WARNING in r.get("warnings", []) for r in rows)
             approx_note = f"Có {approx} câu dịch gần nghĩa theo ngữ cảnh; cần kiểm tra nội dung trước khi tạo giọng.\n" if approx else ""
@@ -1720,12 +1803,32 @@ class StudioWindow(QMainWindow):
             self.statusBar().showMessage("Đang tạo thuyết minh AI33 trên cùng task.")
         except Exception as exc: self.error(exc)
 
+    def narrate_job_vieneu(self, job_id, settings, mix, rows, allow):
+        from core.narration import prepare_narration
+        from core.vieneu_narration import model_cache
+        has_model = (model_cache(self.workspace) / "hub").is_dir()
+        approx = sum(APPROXIMATION_WARNING in r.get("warnings", []) for r in rows)
+        approx_note = f"Có {approx} câu dịch gần nghĩa theo ngữ cảnh; cần kiểm tra nội dung trước khi tạo giọng.\n" if approx else ""
+        bg_note = (f"Giữ âm thanh gốc nhỏ cố định suốt video (mức {mix['ducking_strength']}).\n" if mix["enabled"] and mix["source"] == "original"
+                   else f"Giữ nhạc tách {mix['gain']:.0%}; có thể sót giọng, cần nghe kiểm tra.\n" if mix["enabled"] else "Bản sửa chỉ dùng thuyết minh.\n")
+        model_note = ("Model VieNeu sẽ được tải từ Hugging Face nếu máy chưa có (khoảng 1 GB).\n" if allow
+                      else "" if has_model else "Máy có thể chưa có model VieNeu; nếu thiếu, tích ô cho phép tải model trong Cài đặt → Giọng đọc.\n")
+        if not self._confirm("Tạo thuyết minh VieNeu",
+            approx_note + f"Đọc {len(rows)} câu bằng VieNeu TTS trên máy này? Không gửi bản dịch lên cloud, không tính phí.\n"
+            f"Giọng: {settings['voice_id']} · Thiết bị: {settings['device']}\n"
+            "Mỗi câu bắt đầu đúng mốc thời gian (trễ tối đa 0,3 giây nếu câu trước chưa dứt); câu dài được tăng tốc tối đa 1,4×, câu vẫn dài hơn sẽ được đánh dấu để rút gọn.\n"
+            "Câu không đổi được dùng lại khi tạo lại.\n" + model_note + bg_note):
+            return
+        prepare_narration(self.repo, self.workspace, job_id, settings, mix=mix, allow_model_download=allow)
+        self.queue.enqueue(job_id); self.refresh_jobs(); self.tabs.setCurrentIndex(1)
+        self.statusBar().showMessage("Đang tạo thuyết minh VieNeu trên máy.")
+
     def listen_narration(self, job_id):
         if self.playable_revised_media(job_id):
             self.preview_audio_mode = False; self.preview_variant.setCurrentIndex(1); self.workspace_selection_changed(); self.play_video(); return
         art = self.repo.artifact(job_id, "tts")
         if art and Path(art["path"]).is_file():
-            self.preview_audio_mode = True; self.preview_caption.setText("Đang nghe thuyết minh AI33 · chưa đồng bộ video")
+            self.preview_audio_mode = True; self.preview_caption.setText("Đang nghe thuyết minh · chưa đồng bộ video")
             self.player.setSource(QUrl.fromLocalFile(art["path"])); self.tabs.setCurrentIndex(3); self.player.play()
 
     def preview_selected(self):

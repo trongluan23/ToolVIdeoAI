@@ -279,7 +279,7 @@ def fill_job_menu(w, menu, job_id, archived=False):
     elif stopped: add("Tiếp tục / thử lại", "retry")
     if not queued and job["mode"] == "transcribe" and has_text and job["status"] in ("completed", "awaiting_review", "failed", "cancelled", "interrupted"): add("Dịch lời thoại trên task này…", "translate")
     if job["mode"] == "translate" and stopped and not queued: add("Giới hạn nhóm dịch…", "settings")
-    if job["mode"] == "translate" and job["status"] in ("completed", "awaiting_review"): add("Tạo giọng thuyết minh AI33…", "narrate")
+    if job["mode"] == "translate" and job["status"] in ("completed", "awaiting_review"): add("Sinh giọng thuyết minh (AI33 / VieNeu)…", "narrate")
     if w.repo.artifact(job_id, "tts"): add("Nghe thuyết minh", "listen")
     if stopped and json.loads(job["config_json"]).get("next_action") == "tts": add("Khôi phục mã xử lý AI33…", "recover_tts")
     if w.repo.artifact(job_id, "source"): add("Xem video gốc", "preview")
@@ -309,10 +309,17 @@ def build_editor(w):
     menu.addAction(show); w.editor_display.setMenu(menu)
 
     w.editor_note = label("Chọn công việc để xem hoặc sửa lời thoại."); w.editor_note.hide()
+    w.srt_menu = QMenu(w)
+    w.srt_actions = {kind: w.srt_menu.addAction("", lambda kind=kind: w.export_subtitles(kind)) for kind in ("translation", "source")}
+    w.srt_menu.aboutToShow.connect(w.update_srt_menu); w.update_srt_menu()
+    w.srt_button = QToolButton(); w.srt_button.setText("Xuất SRT"); w.srt_button.setObjectName("menuPill")
+    w.srt_button.setToolTip("Lưu phụ đề bản dịch hoặc lời gốc thành file .srt")
+    w.srt_button.setCursor(Qt.CursorShape.PointingHandCursor); w.srt_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    w.srt_button.setMenu(w.srt_menu)
     w.save_review_button = button("Lưu", lambda: w.save_translation(False), compact=True)
     w.approve_review_button = button("Duyệt", lambda: w.save_translation(True), primary=True)
     w.save_review_button.hide(); w.approve_review_button.hide()
-    layout.addLayout(hbox((w.review_label, 1), (w.review_hint, 1), w.editor_search, w.editor_display, w.save_review_button, w.approve_review_button, spacing=6))
+    layout.addLayout(hbox((w.review_label, 1), (w.review_hint, 1), w.editor_search, w.editor_display, w.srt_button, w.save_review_button, w.approve_review_button, spacing=6))
 
     w.review_progress = QProgressBar(); w.review_progress.setRange(0, 100); w.review_progress.setMaximumHeight(5); w.review_progress.setTextVisible(False); w.review_progress.hide()
     w.review_error = label("", "warning"); w.review_error.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); w.review_error.hide()
@@ -321,7 +328,7 @@ def build_editor(w):
     w.resume_review_button = button("Tiếp tục dịch phần còn lại", w.resume_review, primary=True); w.resume_review_button.setEnabled(False)
     w.stop_review_button = button("Tạm dừng · giữ kết quả", w.stop_review); w.stop_review_button.setEnabled(False)
     w.translate_button = button("Dịch lời thoại này…", w.translate_review, primary=True); w.translate_button.setEnabled(False)
-    w.narrate_button = button("Tạo giọng AI33…", w.narrate_review, primary=True)
+    w.narrate_button = button("Sinh giọng…", w.narrate_review, primary=True)
     for ctl in (w.resume_review_button, w.stop_review_button, w.translate_button, w.narrate_button): ctl.hide()
     layout.addLayout(hbox(w.resume_review_button, w.stop_review_button, w.translate_button, None, w.narrate_button))
 
@@ -443,14 +450,35 @@ def build_settings(w):
 
     # 4. Narration settings
     nar = settings_page(w.settings_sections, "Giọng đọc")
-    frame, body = card("Thuyết minh AI33")
-    frame.setToolTip("Gửi 1 file SRT toàn bản dịch tới AI33 khi bạn bấm Tạo giọng và xác nhận chi phí.")
+    frame, body = card("Thuyết minh")
+    w.tts_provider = combo((("AI33 · cloud, tính credits", "ai33"), ("VieNeu TTS · chạy trên máy, miễn phí", "vieneu")))
+    w.tts_provider.setToolTip("AI33 nhận 1 file SRT toàn bản dịch. VieNeu đọc từng câu trên máy và đặt đúng mốc thời gian.")
+    body.addLayout(form_box(("Dịch vụ giọng", w.tts_provider)))
+
+    w.ai33_box = QWidget(); ai33 = QVBoxLayout(w.ai33_box); ai33.setContentsMargins(0, 0, 0, 0)
+    w.ai33_box.setToolTip("Gửi 1 file SRT toàn bản dịch tới AI33 khi bạn bấm Tạo giọng và xác nhận chi phí.")
     w.tts_voice = QLineEdit(); w.tts_voice.setPlaceholderText("Voice ID từ AI33, vd provider:voice-id")
     w.tts_speed = QDoubleSpinBox(); w.tts_speed.setRange(0.5, 1.5); w.tts_speed.setSingleStep(0.05); w.tts_speed.setValue(1.0); w.tts_speed.setEnabled(False)
     w.tts_speed.setToolTip("SRT luôn dùng tốc độ 1.0. AI33 tự tăng tốc câu dài theo khoảng thời gian; rút gọn lời để tránh đọc quá nhanh.")
     w.tts_key = QLineEdit(); w.tts_key.setEchoMode(QLineEdit.EchoMode.Password); w.tts_key.setPlaceholderText("API key AI33 riêng")
-    body.addLayout(form_box(("Voice ID", w.tts_voice), ("Tốc độ", w.tts_speed), ("API key", hbox((w.tts_key, 1), button("Lưu key", w.save_tts_key, compact=True)))))
-    body.addWidget(button("Mở thư viện giọng AI33", w.open_voice_library))
+    ai33.addLayout(form_box(("Voice ID", w.tts_voice), ("Tốc độ", w.tts_speed), ("API key", hbox((w.tts_key, 1), button("Lưu key", w.save_tts_key, compact=True)))))
+    ai33.addWidget(button("Mở thư viện giọng AI33", w.open_voice_library))
+    body.addWidget(w.ai33_box)
+
+    from storage.narration_settings import VIENEU_VOICES
+    w.vieneu_box = QWidget(); vieneu = QVBoxLayout(w.vieneu_box); vieneu.setContentsMargins(0, 0, 0, 0)
+    w.vieneu_voice = QComboBox(); w.vieneu_voice.setEditable(True); w.vieneu_voice.addItems(VIENEU_VOICES)
+    w.vieneu_voice.setToolTip("Giọng có sẵn của VieNeu-TTS v3 Turbo (Bắc, Trung, Nam). Có thể gõ tên giọng khác nếu model có.")
+    w.vieneu_device = combo((("Tự động · GPU nếu có, không thì CPU", "auto"), ("GPU (CUDA) · lỗi thì chuyển CPU", "cuda"), ("Chỉ CPU", "cpu")))
+    w.vieneu_model_consent = QCheckBox("Cho phép tải model VieNeu lần này (khoảng 1 GB, từ Hugging Face)")
+    vieneu.addLayout(form_box(("Giọng", w.vieneu_voice), ("Thiết bị", w.vieneu_device), w.vieneu_model_consent))
+    vieneu.addWidget(label("Đọc từng câu trên máy, không gửi bản dịch lên cloud. Câu dài được tăng tốc tối đa 1,4× và có thể bắt đầu trễ tối đa 0,3 giây; câu vẫn dài hơn khoảng thời gian sẽ được đánh dấu để rút gọn.", "compactHint"))
+    body.addWidget(w.vieneu_box)
+
+    def update_provider():
+        local = w.tts_provider.currentData() == "vieneu"
+        w.ai33_box.setVisible(not local); w.vieneu_box.setVisible(local)
+    w.tts_provider.currentIndexChanged.connect(update_provider); update_provider()
 
     w.background_section = Disclosure("Nhạc nền và âm lượng")
     w.keep_background = QCheckBox("Giữ âm thanh video"); w.keep_background.setChecked(True)

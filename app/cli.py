@@ -60,7 +60,10 @@ def parser():
     c.add_argument("job_id"); c.add_argument("--confirm-rights", action="store_true")
     c = commands.add_parser("narrate", help="Tạo giọng khớp timeline và Bản sửa trên cùng task")
     c.add_argument("job_id")
-    c.add_argument("--voice-id", default=None, help="Voice ID AI33; bỏ trống để dùng giọng đã lưu trong GUI")
+    c.add_argument("--provider", choices=("ai33", "vieneu"), default=None, help="Dịch vụ giọng: ai33 (cloud) hoặc vieneu (trên máy); bỏ trống để dùng dịch vụ đã lưu trong GUI")
+    c.add_argument("--voice-id", default=None, help="Voice ID AI33 hoặc tên giọng VieNeu; bỏ trống để dùng giọng đã lưu cho dịch vụ đó")
+    c.add_argument("--device", choices=("auto", "cuda", "cpu"), default=None, help="Thiết bị VieNeu (mặc định auto: GPU nếu có)")
+    c.add_argument("--allow-voice-model-download", action="store_true", help="Cho phép tải model VieNeu (~1 GB) nếu máy chưa có")
     c.add_argument("--speed", type=float, default=None, help="SRT chỉ hỗ trợ 1.0; AI33 tự căn thời gian")
     c.add_argument("--cloud-consent", action="store_true", help="Đồng ý gửi một SRT toàn bản dịch tới AI33; sửa SRT cần tạo lại toàn file, có thể trừ credits")
     c.add_argument("--confirm-rights", action="store_true")
@@ -137,11 +140,17 @@ def main(argv=None):
                 print(json.dumps(res, ensure_ascii=False, indent=2))
                 return 0
             if args.command == "narrate":
-                if not args.cloud_consent:
-                    raise StudioError("tts_consent", "Cần --cloud-consent để gửi bản dịch và chấp thuận credits AI33.")
                 from core.narration import prepare_narration
-                from storage.narration_settings import load_mix, load_settings, validate_mix, validate_settings
-                settings = {"voice_id": args.voice_id, "speed": 1.0 if args.speed is None else args.speed} if args.voice_id else load_settings(workspace)
+                from storage.narration_settings import load_mix, load_settings, load_voices, validate_mix, validate_settings
+                stored = load_settings(workspace) if (workspace.root / "narration-settings.json").exists() else None
+                provider = args.provider or (stored["provider"] if stored else "ai33")
+                settings = dict(load_voices(workspace).get(provider) or {"provider": provider})
+                if args.voice_id:
+                    settings["voice_id"] = args.voice_id
+                if args.device:
+                    settings["device"] = args.device
+                if provider == "ai33" and not args.cloud_consent:
+                    raise StudioError("tts_consent", "Cần --cloud-consent để gửi bản dịch và chấp thuận credits AI33.")
                 if args.speed is not None:
                     if args.speed != 1:
                         raise StudioError("srt_speed", "SRT dùng tốc độ 1.0. Rút gọn lời hoặc sửa timestamp để điều chỉnh nhịp đọc.")
@@ -152,7 +161,8 @@ def main(argv=None):
                         mix[key] = val
                 if args.no_ducking: mix["ducking"] = False
                 mix["allow_model_download"] = args.allow_separation_model_download
-                prepare_narration(repo, workspace, job_id, validate_settings(settings), mix=validate_mix(mix))
+                prepare_narration(repo, workspace, job_id, validate_settings(settings), mix=validate_mix(mix),
+                                  allow_model_download=args.allow_voice_model_download)
             elif args.command == "resume":
                 job_id = args.job_id
             else:

@@ -27,3 +27,11 @@ def test_ai33_cli_requires_explicit_cloud_consent(tmp_path):
                              "narrate", "0" * 32, "--confirm-rights", "--voice-id", "vbee:fixture"], capture_output=True)
     assert result.returncode == 1
     assert b"tts_consent" in result.stderr
+
+
+def test_vieneu_cli_needs_no_cloud_consent(tmp_path):
+    # Unknown job: passes the consent/voice checks (local service) and fails only on the missing task.
+    result = subprocess.run([sys.executable, "main.py", "--workspace", str(tmp_path / "state"), "narrate", "0" * 32,
+                             "--confirm-rights", "--provider", "vieneu", "--voice-id", "Mai Anh"], capture_output=True)
+    assert result.returncode == 1
+    assert b"tts_consent" not in result.stderr and b"tts_voice" not in result.stderr

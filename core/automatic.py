@@ -140,7 +140,7 @@ def run_automatic(repo, workspace, job_id, token, progress):
         initial = json.loads(repo.get(job_id)["config_json"])
         auto = initial["automatic"]
         if not initial.get("rights_confirmed") or not initial.get("cloud_consent") or auto.get("consent") is not True:
-            raise StudioError("automatic_consent", "Cần xác nhận quyền sử dụng, dịch cloud và tạo giọng AI33 trước khi chạy tự động.")
+            raise StudioError("automatic_consent", "Cần xác nhận quyền sử dụng, dịch cloud và tạo giọng trước khi chạy tự động.")
         if auto.get("phase") not in PHASES:
             raise StudioError("automatic_state", "Checkpoint tự động không hợp lệ.")
         validate_settings(auto["tts"]);validate_mix(auto["mix"])
@@ -184,7 +184,7 @@ def run_automatic(repo, workspace, job_id, token, progress):
                 if not ready:
                     if config.get("next_action") != "tts" or previous != digest:
                         preparation_boundary(repo,job_id)
-                        prepare_narration(repo,workspace,job_id,auto["tts"],mix=auto["mix"])
+                        prepare_narration(repo,workspace,job_id,auto["tts"],mix=auto["mix"],allow_model_download=auto.get("tts_allow_model_download") is True)
                     run_job(repo,workspace,job_id,token,progress,_automatic_step=True)
                 set_phase(repo,job_id,"subtitles")
             elif phase == "subtitles":

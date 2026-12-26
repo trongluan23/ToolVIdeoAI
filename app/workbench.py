@@ -352,7 +352,7 @@ def build_workbench(w):
         ctl.setParent(None); body.addWidget(ctl)
 
     # 3. Voice
-    body = step_page(2, "Gửi một SRT tới AI33, căn đúng timeline rồi trộn với nhạc nền. Hoặc dùng file giọng có sẵn.")
+    body = step_page(2, "Sinh giọng bằng AI33 (cloud) hoặc VieNeu (trên máy), căn đúng timeline rồi trộn với nhạc nền. Hoặc dùng file giọng có sẵn.")
     w.work_narrate = w.narrate_button; w.work_narrate.setText("Tạo thuyết minh…")
     w.work_listen = button("Xem / nghe Bản sửa", lambda: w.listen_narration(w.selected_job()) if w.selected_job() else None, primary=True)
     w.work_listen.setParent(w.task_tools); w.work_listen.hide()
@@ -434,7 +434,8 @@ def build_workbench(w):
     w.export_step_button = button("Xuất video MP4…", w.export_selected, primary=True); w.export_step_button.setEnabled(False)
     w.seo_step_button = button("Tạo tiêu đề, mô tả, hashtag YouTube…", w.open_youtube_seo); w.seo_step_button.setEnabled(False)
     w.clean_preview_step_button = button("Dọn preview của task này", lambda: w.task_action(w.selected_job(), "clean_preview") if w.selected_job() else None)
-    for ctl in (w.export_step_button, w.seo_step_button, button("Mở thư mục kết quả", w.open_folder), w.clean_preview_step_button):
+    w.srt_step_button = QPushButton("Xuất phụ đề .srt"); w.srt_step_button.setMenu(w.srt_menu)
+    for ctl in (w.export_step_button, w.srt_step_button, w.seo_step_button, button("Mở thư mục kết quả", w.open_folder), w.clean_preview_step_button):
         body.addWidget(ctl)
     class EnabledMirror(QObject):
         """Keep step-page shortcuts enabled exactly like the top-bar buttons they mirror."""
@@ -463,7 +464,7 @@ def build_workbench(w):
     auto_title = label("XỬ LÝ TỰ ĐỘNG", "eyebrowAccent"); auto_title.setWordWrap(False)
     w.automatic_subtitles.setParent(w.automatic_controls)
     w.automatic_start = button("Xử lý tự động…", w.automatic_selected, primary=True); w.automatic_start.setMinimumHeight(30); w.automatic_start.setEnabled(False)
-    w.automatic_start.setToolTip("Nhận diện + OCR → dịch → AI33 → ghép âm → phụ đề. Dừng ở Bản sửa, xuất MP4 thủ công.")
+    w.automatic_start.setToolTip("Nhận diện + OCR → dịch → giọng AI33 hoặc VieNeu → ghép âm → phụ đề. Dừng ở Bản sửa, xuất MP4 thủ công.")
     w.automatic_continue = button("Tiếp tục xử lý tự động", w.resume_automatic, primary=True); w.automatic_continue.setMinimumHeight(30); w.automatic_continue.hide()
     w.automatic_hint = label("Nhập/tải video trước, sau đó bấm Xử lý tự động. Xuất video thủ công."); w.automatic_hint.setObjectName("compactHint")
     for ctl in (auto_title, w.automatic_subtitles, w.automatic_start, w.automatic_continue, w.automatic_hint): auto_lay.addWidget(ctl)
