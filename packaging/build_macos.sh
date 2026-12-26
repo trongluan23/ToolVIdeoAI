@@ -45,10 +45,11 @@ rm -rf "$stage" "$dmg" && mkdir -p "$stage"
 ditto dist/AIVideoStudio.app "$stage/AI Video Studio.app"
 ln -s /Applications "$stage/Applications"
 cp "dist/AIVideoStudio.app/Contents/Resources/HUONG_DAN.txt" "$stage/HUONG_DAN.txt" 2>/dev/null || true
-hdiutil create -volname "AI Video Studio" -srcfolder "$stage" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$dmg"
+hdiutil create -volname "AI Video Studio" -srcfolder "$stage" -fs APFS -format UDZO -imagekey zlib-level=9 -ov "$dmg"
 # Check the image mounts and the app inside still passes signature verification.
 mnt=$(mktemp -d)
 hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+codesign --verify --deep --strict --verbose=4 "$mnt/AI Video Studio.app" 2>&1 | grep -v "^--" || true
 codesign --verify --deep --strict "$mnt/AI Video Studio.app"
 [ -L "$mnt/Applications" ]
 hdiutil detach "$mnt" >/dev/null
