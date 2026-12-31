@@ -1,0 +1,44 @@
+AI VIDEO STUDIO CHO MAC - HƯỚNG DẪN NHANH
+
+Yêu cầu: macOS 12 trở lên, máy chip Apple (M1 trở lên), có Internet. Không cần cài Python hay FFmpeg.
+
+CÀI ĐẶT
+1. Kéo "AI Video Studio" vào thư mục Applications.
+2. Ứng dụng chưa được Apple công chứng (notarize). Lần đầu mở: chuột phải (hoặc Control + bấm)
+   vào ứng dụng trong Applications, chọn Mở (Open), rồi bấm Mở lần nữa.
+   Nếu macOS vẫn chặn: Cài đặt hệ thống, Quyền riêng tư & Bảo mật, bấm "Vẫn mở".
+
+SỬ DỤNG
+1. Vào Cài đặt (Cmd + ,), nhập API key dịch (OpenAI hoặc Gemini) và key giọng đọc AI33.
+   Key lưu trong Keychain của máy Mac, không nằm trong bộ cài.
+2. Lần nhận diện lời thoại đầu tiên, ứng dụng hỏi và tải model về máy
+   (large-v3-turbo khoảng 1,6 GB hoặc small khoảng 0,5 GB). Chỉ tải một lần.
+   Giữ nhạc nền bằng Demucs và giọng VieNeu (khoảng 1 GB) cũng cần cho phép tải model ở lần đầu.
+3. Khi sinh giọng, chọn AI33 (dịch vụ trên mạng, có phí) hoặc VieNeu (chạy trên máy, miễn phí).
+4. Video xuất mặc định nằm trong thư mục Phim (Movies)/AI Video Studio.
+
+PHÍM TẮT
+Cmd + N          Dự án mới (ô nhập URL)
+Cmd + O          Mở file video trên máy
+Cmd + S          Lưu bản dịch đang sửa
+Cmd + F          Tìm trong lời thoại
+Cmd + 1 ... 5    Tạo dự án / Công việc / Lời thoại & bản dịch / Xem video / Cài đặt
+Cmd + ,          Cài đặt
+Cmd + C, V, X    Sao chép, dán, cắt
+Cmd + A          Chọn tất cả
+Cmd + Z          Hoàn tác; Cmd + Shift + Z làm lại
+Cmd + M          Thu nhỏ cửa sổ
+Cmd + H          Ẩn ứng dụng
+Control + Cmd + F  Toàn màn hình
+Cmd + W          Đóng cửa sổ
+Cmd + Q          Thoát
+Trên dòng thời gian: phím cách để phát/dừng, mũi tên trái/phải để lùi/tiến 1 giây.
+
+Dữ liệu và lịch sử: ~/Library/Application Support/AI Video Studio/data
+Xóa ứng dụng không xóa thư mục này; có thể tự xóa nếu không cần nữa.
+
+Chỉ xử lý nội dung bạn có quyền tải và chuyển thể.
+
+Giấy phép thành phần đi kèm: xem thư mục licenses trong ứng dụng (Contents/Resources/licenses).
+FFmpeg/FFprobe là chương trình riêng theo GPL v3, bản dựng từ Homebrew (ffmpeg-full)
+(mã nguồn: https://ffmpeg.org). Qt/PySide6 dùng theo LGPL v3 (https://code.qt.io).

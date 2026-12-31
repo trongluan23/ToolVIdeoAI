@@ -278,6 +278,7 @@ Mã nguồn chạy được trên macOS 12 trở lên (Apple Silicon hoặc Inte
 - Không có NVENC: xuất video dùng bộ mã hóa phần cứng Apple (VideoToolbox), tự lùi về CPU libx264 nếu lỗi. Demucs chạy trên GPU Apple (MPS) khi chọn thiết bị auto/cuda. Nhận diện lời thoại chạy CPU với toàn bộ nhân hiệu năng.
 - VieNeu TTS chạy bằng CPU (ONNX, không cần torch); model khoảng 1 GB tải lần đầu khi được cho phép.
 - API key lưu trong Keychain qua `keyring`.
+- Thanh menu macOS (Tệp, Sửa, Xem, Cửa sổ) cho phím tắt Cmd: N dự án mới, O mở file, S lưu bản dịch, F tìm lời thoại, 1–5 chuyển màn hình, `,` cài đặt, C/V/X/A/Z, M, H, W, Q, Control+Cmd+F toàn màn hình. Bản đóng gói kèm `HUONG_DAN.txt` riêng cho Mac (`packaging/HUONG_DAN_MAC.txt`).
 
 Chạy từ mã nguồn trên Mac:
 

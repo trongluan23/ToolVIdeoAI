@@ -1158,3 +1158,50 @@ def test_generation_asks_service_each_time_and_remembers_both_voices(window, mon
     window.repo.update(job, "running"); window.repo.update(job, "completed")
     queued.clear(); window.narrate_job(job)
     assert queued == []                                 # cancelling the picker starts nothing
+
+
+def test_mac_menu_shortcuts_drive_the_real_window(window):
+    """Cmd shortcuts of the macOS menu bar: navigation, find, save of the translation being typed, settings."""
+    from dataclasses import asdict
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    from app.mac_menu import install_mac_menu, shortcut_table
+    from core.segments import Segment
+    from utils.common import atomic_json, sha256
+    bar = install_mac_menu(window)
+    actions = {a.text(): a for top in bar.actions() for a in top.menu().actions()}
+    expect = {"Dự án mới": QKeySequence.StandardKey.New, "Mở file video…": QKeySequence.StandardKey.Open,
+              "Lưu bản dịch": QKeySequence.StandardKey.Save, "Đóng cửa sổ": QKeySequence.StandardKey.Close,
+              "Thoát AI Video Studio": QKeySequence.StandardKey.Quit, "Sao chép": QKeySequence.StandardKey.Copy,
+              "Dán": QKeySequence.StandardKey.Paste, "Hoàn tác": QKeySequence.StandardKey.Undo,
+              "Chọn tất cả": QKeySequence.StandardKey.SelectAll, "Tìm trong lời thoại": QKeySequence.StandardKey.Find}
+    for text, key in expect.items():
+        assert actions[text].shortcut() == QKeySequence(key), text
+    assert actions["Công việc"].shortcut() == QKeySequence("Ctrl+2") and actions["Thu nhỏ"].shortcut() == QKeySequence("Ctrl+M")
+    assert actions["Cài đặt…"].menuRole() == actions["Cài đặt…"].MenuRole.PreferencesRole
+    assert len({s for _, _, s in shortcut_table(bar)}) == len(shortcut_table(bar)), "two actions share a shortcut"
+
+    actions["Cài đặt…"].trigger(); assert window.tabs.currentIndex() == 4
+    actions["Công việc"].trigger(); assert window.tabs.currentIndex() == 1
+    actions["Dự án mới"].trigger(); assert window.tabs.currentIndex() == 0
+    window.show(); QApplication.processEvents()
+    actions["Lưu bản dịch"].trigger()  # nothing open: a hint, no error
+    assert "Chưa mở bản dịch" in window.statusBar().currentMessage()
+
+    job, folder = window.workspace.create()
+    cfg = window.build_config(); cfg["mode"] = "translate"
+    window.repo.create(job, None, "sample.mp4", cfg, folder)
+    path = folder / "translation.json"
+    atomic_json(path, {"segments": [asdict(Segment("s1", 0, 1000, "你好", "Xin chào"))]})
+    window.repo.save_artifact(job, "translation", path, "in", "cfg", sha256(path))
+    window.repo.update(job, "running"); window.repo.update(job, "awaiting_review")
+    window.refresh_jobs(); window.load_review(job)
+    actions["Tìm trong lời thoại"].trigger(); assert window.tabs.currentIndex() == 2
+    window.editor.setFocus(); window.editor.editItem(window.editor.item(0, 3)); QApplication.processEvents()
+    cell = QApplication.focusWidget()
+    if isinstance(cell, QLineEdit) and window.editor.isAncestorOf(cell):
+        cell.setText("Chào buổi sáng")  # still typing: not yet in the table item
+    else:
+        window.editor.item(0, 3).setText("Chào buổi sáng")  # offscreen platform without keyboard focus
+    actions["Lưu bản dịch"].trigger()
+    assert json.loads(path.read_text(encoding="utf-8"))["segments"][0]["translated_text"] == "Chào buổi sáng"

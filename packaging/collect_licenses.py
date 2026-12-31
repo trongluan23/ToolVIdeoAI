@@ -10,7 +10,7 @@ if target.suffix == ".app":
     # Files added at the top of a macOS bundle break its signature; documents belong in Contents/Resources.
     target = target / "Contents" / "Resources"
 here = Path(__file__).resolve().parent
-shutil.copyfile(here / "HUONG_DAN.txt", target / "HUONG_DAN.txt")
+shutil.copyfile(here / ("HUONG_DAN_MAC.txt" if sys.platform == "darwin" else "HUONG_DAN.txt"), target / "HUONG_DAN.txt")
 licenses = target / "licenses"
 shutil.rmtree(licenses, ignore_errors=True)
 ffmpeg = Path(os.path.realpath(shutil.which("ffmpeg"))).parents[1]
